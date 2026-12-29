@@ -25,6 +25,7 @@ from . import views, watch
 from .router import Router
 from .services import Limited, Missing, Services, Unavailable
 from .storage import Store
+from .traffic import HANDLERS, Outbox, UpdateQueue
 
 LOG = logging.getLogger("redboot")
 COMMANDS = [
@@ -82,6 +83,10 @@ class Interface:
         self.router = router
         self.locks = WeakValueDictionary()
 
+    def busy(self):
+        queue = getattr(self.router.api, "queue", None)
+        return isinstance(queue, UpdateQueue) and (queue.active >= 10 or queue.qsize() > 0)
+
     async def handle(self, update, context):
         chat = update.effective_chat
         user = update.effective_user
@@ -96,13 +101,13 @@ class Interface:
         async with self.locks.setdefault(uid, asyncio.Lock()):
             started = time.monotonic()
             outcome = "ok"
-            profile = self.router.store.profile(uid)
+            profile = await self.router.store.load_profile(uid)
             t = profile.t
-            draft_enabled = True
+            draft_enabled = not self.busy()
 
             async def preview(text):
                 nonlocal draft_enabled
-                if draft_enabled:
+                if draft_enabled and not self.busy():
                     try:
                         await context.bot.send_message_draft(
                             uid, msg.message_id or 1, text, read_timeout=3
@@ -110,9 +115,13 @@ class Interface:
                     except TelegramError:
                         draft_enabled = False
 
-            with suppress(TelegramError):
-                if not query or query.data.startswith(("vt:", "explain:", "details:", "news")):
-                    await context.bot.send_chat_action(uid, "typing")
+            async def typing():
+                await asyncio.sleep(0.6)
+                if not self.busy():
+                    with suppress(TelegramError):
+                        await context.bot.send_chat_action(uid, "typing", read_timeout=2)
+
+            indicator = None if self.busy() else asyncio.create_task(typing())
             try:
                 text, markup = await self.router.route(
                     uid, profile, msg, query.data if query else None, preview
@@ -154,6 +163,10 @@ class Interface:
                     ),
                     views.nav(t),
                 )
+            finally:
+                if indicator is not None:
+                    indicator.cancel()
+                    await asyncio.gather(indicator, return_exceptions=True)
             if isinstance(self.router.api, Services):
                 self.router.api.observe(started, outcome)
             if markup is None:
@@ -226,6 +239,7 @@ async def ready(context):
 
 def build(token, router):
     interface = Interface(router)
+    router.api.queue = UpdateQueue()
 
     async def start(app):
         if os.getenv("PORT"):
@@ -256,7 +270,9 @@ def build(token, router):
     app = (
         Application.builder()
         .token(token)
-        .concurrent_updates(16)
+        .update_queue(router.api.queue)
+        .concurrent_updates(HANDLERS)
+        .rate_limiter(Outbox(router.api.counters))
         .defaults(Defaults(link_preview_options=LinkPreviewOptions(is_disabled=True)))
         .post_init(start)
         .post_shutdown(stop)

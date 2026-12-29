@@ -1,5 +1,6 @@
 import re
 import secrets
+import sys
 from html import escape
 from pathlib import Path
 
@@ -60,15 +61,20 @@ def extract(message, text):
     return links
 
 
+def history_size(turns):
+    # Account for Python's variable-width Unicode representation and tuple overhead.
+    return 512 + sum(sys.getsizeof(text) + 96 for _, text in turns)
+
+
 class Router:
     def __init__(self, store, services, owner):
         self.store, self.api, self.owner = store, services, owner
-        self.history = TTLCache(2000, ttl=1800)
+        self.history = TTLCache(32 * 1024 * 1024, ttl=1800, getsizeof=history_size)
         self.pending = TTLCache(3000, ttl=600)
         self.waiting = TTLCache(3000, ttl=600)
         self.budget = TTLCache(10000, ttl=60)
         self.scanner = Scanner()
-        self.threads = TTLCache(2000, ttl=1800)
+        self.threads = TTLCache(10000, ttl=1800)
 
     def clear(self, uid):
         self.history.pop(uid, None)

@@ -70,7 +70,7 @@ The Oracle Cloud worker checks GitHub main every minute. Each new revision must 
 
 - Ordinary questions and up to five recent exchanges go to Gemini. Screenshots, forwarded messages and /check input stay out of the AI chat. Avoid sending secrets, including in links. The secret filter is best effort.
 - SQLite stores user IDs, settings, saved CVEs, alert topics, seen CVE IDs, practice results and delivery state. The bot processes images in memory without adding them to the database. /privacy offers profile deletion. /clear resets in-memory conversation and pending checks. Telegram's own chat history and external provider records are separate.
-- Chat context expires after 30 minutes of inactivity. Confirmation buttons expire in 10 minutes. Public reports are cached for 15 minutes. Chat, scans and lookups share a budget of eight units per minute per user. Each CVE in a comparison uses one unit. Owner-only /stats shows aggregate handler time, cache use and AI fallback counts since startup. The p95 calculation uses the last 500 handler durations.
+- Chat context expires after 30 minutes of inactivity and may be evicted earlier under memory pressure. Confirmation buttons expire in 10 minutes. Public reports are cached for 15 minutes. Chat, scans and lookups share a budget of eight units per minute per user. Each CVE in a comparison uses one unit. Owner-only /stats shows aggregate handler time, cache use and AI fallback counts since startup. The p95 calculation uses the last 500 handler durations.
 - Keep .env, logs, backups and databases outside version control. Never rely on removing a file from the current tree to erase earlier revisions.
 
 ## Test without credentials
@@ -79,4 +79,4 @@ The Oracle Cloud worker checks GitHub main every minute. Each new revision must 
 .venv/bin/python -m unittest discover -v
 ```
 
-The suite uses synthetic Telegram messages, mocked HTTP providers and temporary databases. It never sends a broadcast.
+The suite uses synthetic Telegram messages, mocked HTTP providers and temporary databases. It never sends a broadcast. See the [load tests and capacity limits](ops/performance.md) for reproducible burst, steady traffic and provider simulations.

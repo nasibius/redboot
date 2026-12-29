@@ -1,7 +1,9 @@
 """Private-chat preferences. The legacy subscribers table stays usable in place."""
 
+import asyncio
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +24,8 @@ class Profile:
 class Store:
     def __init__(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self.registration = asyncio.Lock()
         self.db = sqlite3.connect(path)
         self.db.executescript("""
             PRAGMA journal_mode=WAL;
@@ -42,7 +46,7 @@ class Store:
             );
         """)
 
-    def profile(self, uid, language="en"):
+    def _existing(self, uid):
         row = self.db.execute(
             """
             SELECT lang,mode,hour,s.user_id IS NOT NULL,progress,correct
@@ -50,8 +54,27 @@ class Store:
         """,
             (uid,),
         ).fetchone()
-        if row:
-            return Profile(*row)
+        return Profile(*row) if row else None
+
+    def _register(self, uid):
+        # Use a separate connection in the worker thread. Keep the same WAL
+        # durability as ordinary preference changes on the main connection.
+        with closing(sqlite3.connect(self.path)) as writer, writer:
+            writer.execute("INSERT OR IGNORE INTO profiles(user_id,lang) VALUES(?,'en')", (uid,))
+
+    async def load_profile(self, uid):
+        if str(self.path) == ":memory:":
+            return self.profile(uid)
+        if existing := self._existing(uid):
+            return existing
+        # WAL allows other chats to read while a new user waits for disk sync.
+        async with self.registration:
+            await asyncio.to_thread(self._register, uid)
+        return self.profile(uid)
+
+    def profile(self, uid, language="en"):
+        if existing := self._existing(uid):
+            return existing
         lang = language if language in ("en", "ru") else "en"
         with self.db:
             self.db.execute("INSERT INTO profiles(user_id,lang) VALUES(?,?)", (uid, lang))

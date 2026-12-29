@@ -17,6 +17,7 @@ from cachetools import TTLCache
 
 from . import kev
 from .inspect import CVE, target
+from .traffic import HANDLERS
 
 FEEDS = (
     (
@@ -148,6 +149,9 @@ class Services:
         self.counters = Counter()
         self.durations = deque(maxlen=500)
         self.ai_slots = asyncio.Semaphore(5)
+        self.ai_admission = asyncio.Semaphore(HANDLERS - 8)
+        self.ai_resume = 0.0
+        self.queue = None
 
     async def cached(self, key, fetch):
         async with self.locks.setdefault(key, asyncio.Lock()):
@@ -158,11 +162,20 @@ class Services:
                 raise failure()
             self.counters["misses"] += 1
             try:
-                self.cache[key] = await fetch()
+                async with asyncio.timeout(25):
+                    self.cache[key] = await fetch()
             except Unavailable as exc:
                 self.failures[key] = type(exc)
                 raise
-            except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            except (
+                TimeoutError,
+                httpx.HTTPError,
+                ValueError,
+                KeyError,
+                IndexError,
+                TypeError,
+                AttributeError,
+            ):
                 self.failures[key] = Unavailable
                 raise Unavailable from None
             return self.cache[key]
@@ -174,8 +187,15 @@ class Services:
     def diagnostics(self):
         times = sorted(self.durations)
         p95 = f"{times[(95 * len(times) - 1) // 100]:.2f}s" if times else "—"
+        queue = self.queue
         return (
-            f"p95 · {p95}  /  n={len(times)}\n"
+            (
+                f"Queued · {queue.qsize()}   Active · {queue.active}   Peak · {queue.high_water}\n"
+                if queue
+                else ""
+            )
+            + f"Sent/edited · {self.counters['sent']}   Send errors · {self.counters['send_failures']}   429 · {self.counters['flood_waits']}\n"
+            f"Handler p95 · {p95}  /  n={len(times)}\n"
             f"Handled · {self.counters['ok']}   Limited · {self.counters['limited']}   Errors · {self.counters['error']}\n"
             f"AI fallbacks · {self.counters['ai_fallback']}\n"
             f"Cache hits · {self.counters['hits']} / {self.counters['hits'] + self.counters['misses']}"
@@ -295,7 +315,16 @@ class Services:
 
     async def answer(self, profile, history, prompt, preview):
         try:
-            return await self._answer(profile, history, prompt, preview)
+            # Leave room for local tools when model requests pile up.
+            try:
+                async with asyncio.timeout(3):
+                    await self.ai_admission.acquire()
+            except TimeoutError:
+                raise Unavailable from None
+            try:
+                return await self._answer(profile, history, prompt, preview)
+            finally:
+                self.ai_admission.release()
         except Unavailable:
             self.counters["ai_fallback"] += 1
             raise
@@ -321,40 +350,45 @@ class Services:
             async with (
                 asyncio.timeout(55),
                 self.ai_slots,
-                self.http.stream(
+            ):
+                if self.ai_resume > time.monotonic():
+                    raise Limited
+                async with self.http.stream(
                     "POST",
                     url,
                     headers={"x-goog-api-key": self.gemini},
                     json=body,
                     timeout=35,
-                ) as resp,
-            ):
-                if resp.status_code == 429:
-                    raise Limited
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    event = json.loads(line[5:])
-                    if "error" in event:
-                        raise Unavailable
-                    for c in event.get("candidates", [])[:1]:
-                        if c.get("finishReason") in (
-                            "SAFETY",
-                            "RECITATION",
-                            "BLOCKLIST",
-                            "PROHIBITED_CONTENT",
-                        ):
+                ) as resp:
+                    if resp.status_code == 429:
+                        delay = resp.headers.get("Retry-After", "")
+                        wait = int(delay) if re.fullmatch(r"[0-9]{1,6}", delay) else 30
+                        self.ai_resume = max(self.ai_resume, time.monotonic() + max(1, wait))
+                        raise Limited
+                    resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        event = json.loads(line[5:])
+                        if "error" in event:
                             raise Unavailable
-                        output += "".join(
-                            p.get("text", "")
-                            for p in c.get("content", {}).get("parts", [])
-                            if not p.get("thought")
-                        )
-                    now = asyncio.get_running_loop().time()
-                    if output and len(output) < 1700 and now - last >= 1.4:
-                        await preview(output)
-                        last = now
+                        for c in event.get("candidates", [])[:1]:
+                            if c.get("finishReason") in (
+                                "SAFETY",
+                                "RECITATION",
+                                "BLOCKLIST",
+                                "PROHIBITED_CONTENT",
+                            ):
+                                raise Unavailable
+                            output += "".join(
+                                p.get("text", "")
+                                for p in c.get("content", {}).get("parts", [])
+                                if not p.get("thought")
+                            )
+                        now = asyncio.get_running_loop().time()
+                        if output and len(output) < 1700 and now - last >= 1.4:
+                            await preview(output)
+                            last = now
         except (httpx.HTTPError, ValueError, TypeError, TimeoutError, AttributeError):
             raise Unavailable from None
         if not output.strip():

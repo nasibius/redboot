@@ -165,7 +165,9 @@ async def deliver_alerts(router, bot):
     except Unavailable:
         return
     by_topic = {}
-    for uid in users:
+    for index, uid in enumerate(users):
+        if index and index % 25 == 0:
+            await asyncio.sleep(0)
         topics = store.watches(uid)
         pending = set()
         for topic, seen in topics.items():
