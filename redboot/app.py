@@ -29,22 +29,12 @@ from .traffic import HANDLERS, Outbox, UpdateQueue
 
 LOG = logging.getLogger("redboot")
 COMMANDS = [
-    ("start", "Меню", "Menu"),
-    ("check", "Проверить ссылку или сообщение", "Check a link or message"),
-    ("incident", "План действий после инцидента", "Recovery guides"),
-    ("checkup", "Личный план защиты", "Personal security checkup"),
-    ("radar", "Найти продукт в CISA", "Search CISA by product"),
-    ("watch", "Следить за новыми угрозами", "CISA exploitation alerts"),
-    ("cve", "Сравнить до пяти CVE", "Compare up to five CVEs"),
-    ("saved", "Избранные CVE", "Saved CVEs"),
-    ("quiz", "Практика и ошибки", "Practice and review mistakes"),
-    ("news", "Новости", "News"),
-    ("digest", "Настроить рассылку", "Daily briefing"),
-    ("settings", "Режим и язык", "Mode and language"),
-    ("clear", "Очистить память", "Clear memory"),
-    ("privacy", "Мои данные", "My data"),
-    ("help", "Все команды", "Help"),
-    ("version", "Версия", "Running release"),
+    ("start", "Начать новый диалог", "New conversation"),
+    ("check", "Проверить сообщение без ИИ", "Check a message privately"),
+    ("incident", "Помощь после инцидента", "Get recovery steps"),
+    ("cve", "Проверить уязвимость", "Look up a vulnerability"),
+    ("clear", "Забыть контекст", "Clear chat memory"),
+    ("settings", "Язык, ответы и данные", "Language, replies and privacy"),
 ]
 
 
@@ -105,28 +95,18 @@ class Interface:
             outcome = "ok"
             profile = await self.router.store.load_profile(uid)
             t = profile.t
-            draft_enabled = not self.busy()
-
-            async def preview(text):
-                nonlocal draft_enabled
-                if draft_enabled and not self.busy():
-                    try:
-                        await context.bot.send_message_draft(
-                            uid, msg.message_id or 1, text, read_timeout=3
-                        )
-                    except TelegramError:
-                        draft_enabled = False
 
             async def typing():
                 await asyncio.sleep(0.6)
-                if not self.busy():
+                while not self.busy():
                     with suppress(TelegramError):
                         await context.bot.send_chat_action(uid, "typing", read_timeout=2)
+                    await asyncio.sleep(4.5)
 
             indicator = None if self.busy() else asyncio.create_task(typing())
             try:
                 text, markup = await self.router.route(
-                    uid, profile, msg, query.data if query else None, preview
+                    uid, profile, msg, query.data if query else None
                 )
             except Missing:
                 outcome = "missing"
@@ -172,25 +152,10 @@ class Interface:
             if isinstance(self.router.api, Services):
                 self.router.api.observe(started, outcome)
             if markup is None:
-                parts = list(views.chunks(text))
-                for i, part in enumerate(parts):
-                    keys = None
-                    if i == len(parts) - 1:
-                        key, code = self.router.threads[uid]
-                        keys = views.panel(
-                            "",
-                            [
-                                views.button(t("Проще", "Simplify"), f"expand:{key}:plain"),
-                                views.button(t("План действий", "Checklist"), f"expand:{key}:plan"),
-                            ],
-                            [views.button(code, "details:" + code)] if code else [],
-                            views.nav(t),
-                        )[1]
-                    await context.bot.send_message(
-                        uid, views.rich(part), parse_mode="HTML", reply_markup=keys
-                    )
+                for part in views.chunks(text):
+                    await context.bot.send_message(uid, views.rich(part), parse_mode="HTML")
                 return
-            if query and not query.data.startswith(("vt:", "explain:", "expand:")):
+            if query and not query.data.startswith(("vt:", "explain:", "step:")):
                 try:
                     await query.edit_message_text(text, parse_mode="HTML", reply_markup=markup)
                     return
@@ -303,7 +268,7 @@ def main():
         logging.getLogger(name).addHandler(logging.NullHandler())
     try:
         store = Store(os.getenv("DB_PATH") or "subscribers.db")
-        app = build(token, Router(store, Services(), int(os.getenv("OWNER_ID") or 0)))
+        app = build(token, Router(store, Services(store=store), int(os.getenv("OWNER_ID") or 0)))
         app.run_polling(allowed_updates=["message", "callback_query"], drop_pending_updates=False)
     except Exception as exc:
         raise SystemExit(f"RedBoot startup failed ({type(exc).__name__})") from None

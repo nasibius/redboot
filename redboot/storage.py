@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+import time
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,10 @@ class Profile:
         return ru if self.lang == "ru" else en
 
 
+PER_MINUTE = 12
+PER_DAY = 450
+
+
 class Store:
     def __init__(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -29,6 +34,7 @@ class Store:
         self.db = sqlite3.connect(path)
         self.db.executescript("""
             PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS ai_calls(at REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS subscribers(user_id INTEGER PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS profiles(
                 user_id INTEGER PRIMARY KEY, lang TEXT NOT NULL,
@@ -182,44 +188,23 @@ class Store:
                         (json.dumps(sorted(seen | new)), uid, topic, json.dumps(sorted(seen))),
                     )
 
-    def plan(self, uid):
-        row = self.db.execute("SELECT tasks FROM plans WHERE user_id=?", (uid,)).fetchone()
-        return tuple(json.loads(row[0])) if row else ()
+    def ai_usage(self):
+        now = time.time()
+        return self.db.execute(
+            "SELECT count(CASE WHEN at>? THEN 1 END), count(*) FROM ai_calls WHERE at>?",
+            (now - 60, now - 86400),
+        ).fetchone()
 
-    def set_plan(self, uid, tasks):
+    def reserve_ai(self):
+        # Atomic across workers and restarts. Count attempts even if the stream fails.
+        now = time.time()
         with self.db:
-            if tasks:
-                self.db.execute(
-                    "INSERT OR REPLACE INTO plans VALUES(?,?)", (uid, json.dumps(tasks))
-                )
-            else:
-                self.db.execute("DELETE FROM plans WHERE user_id=?", (uid,))
-
-    def mistakes(self, uid):
-        return [
-            row[0]
-            for row in self.db.execute(
-                "SELECT question FROM mistakes WHERE user_id=? ORDER BY rowid", (uid,)
-            )
-        ]
-
-    def score(self, uid, index, ok):
-        with self.db:
-            updated = self.db.execute(
-                "UPDATE profiles SET progress=progress+1,correct=correct+? WHERE user_id=? AND progress=?",
-                (int(ok), uid, index),
-            )
-            if updated.rowcount and not ok:
-                self.db.execute("INSERT OR IGNORE INTO mistakes VALUES(?,?)", (uid, index))
-
-    def mastered(self, uid, index):
-        with self.db:
-            self.db.execute("DELETE FROM mistakes WHERE user_id=? AND question=?", (uid, index))
-
-    def restart(self, uid):
-        with self.db:
-            self.db.execute("UPDATE profiles SET progress=0,correct=0 WHERE user_id=?", (uid,))
-            self.db.execute("DELETE FROM mistakes WHERE user_id=?", (uid,))
+            self.db.execute("DELETE FROM ai_calls WHERE at<=?", (now - 86400,))
+            minute, day = self.ai_usage()
+            if minute >= PER_MINUTE or day >= PER_DAY:
+                return False
+            self.db.execute("INSERT INTO ai_calls VALUES(?)", (now,))
+        return True
 
     def forget(self, uid):
         with self.db:

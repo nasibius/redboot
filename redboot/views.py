@@ -29,54 +29,16 @@ def mode_names(t):
     }
 
 
-def home(p, tasks=0, missed=0):
+def home(p):
     t = p.t
-    title = f"🐺 <b>RedBoot</b>  ·  {mode_names(t)[p.mode]}"
     return panel(
-        title
-        + "\n\n"
-        + t(
-            "Перешлите подозрительное сообщение, ссылку или скриншот. Я проверю признаки обмана без перехода по ссылкам. Если уже ответили, откройте «Что делать?».",
-            "Forward a suspicious message, link or screenshot. I’ll look for signs of a scam without opening links. Already responded? Choose Recovery.",
-        )
-        + "\n\n"
-        + (
-            t("Открытые задачи", "Open tasks") + f"  ·  {tasks}"
-            if tasks
-            else t(
-                "Пройдите 6 вопросов и получите личный план защиты.",
-                "Answer six quick questions for a personal security plan.",
-            )
-        )
-        + "\n\n"
-        + t(
-            "<i>Скройте личные данные. На обычные вопросы отвечает Gemini.</i>",
-            "<i>Hide personal details. Gemini handles chat questions.</i>",
+        t(
+            "<b>RedBoot</b> · Помощь с безопасностью\n\nПерешлите подозрительное сообщение, ссылку или скриншот. Проверю признаки обмана, не открывая сайт.\n\nИли просто напишите, что случилось. Например, «В Telegram появился чужой сеанс».\n\n<i>На вопросы отвечает Gemini. Не присылайте пароли и коды.</i>",
+            "<b>RedBoot</b> · Security help\n\nForward a suspicious message, link or screenshot. I’ll check for warning signs without opening the site.\n\nOr just tell me what happened. Try “I found a strange session in Telegram.”\n\n<i>Gemini answers questions. Keep passwords and codes out of chat.</i>",
         ),
         [
-            button(t("🔎 Проверить", "🔎 Check message"), "check"),
-            button(t("🛟 Что делать?", "🛟 Recovery"), "incident"),
-        ],
-        [
-            button(
-                t("🛡 Мой план", "🛡 My plan") if tasks else t("🛡 Самопроверка", "🛡 Checkup"),
-                "checkup",
-            ),
-            button(
-                t("🎯 Практика", "🎯 Practice") + (" · ↺ " + str(missed) if missed else ""), "quiz"
-            ),
-        ],
-        [
-            button(t("📋 Уязвимости", "📋 CVE lookup"), "cve"),
-            button(t("🔔 Оповещения", "🔔 Alerts"), "watch"),
-        ],
-        [
-            button(t("📡 Каталог CISA", "📡 CISA radar"), "radar"),
-            button(t("🗞 Новости", "🗞 Briefing"), "news"),
-        ],
-        [
-            button(t("💬 Спросить ИИ", "💬 Ask AI"), "ask"),
-            button(t("⚙ Настройки", "⚙ Settings"), "settings"),
+            button(t("Проверить", "Check a message"), "check"),
+            button(t("Уже ответил", "I already responded"), "incident"),
         ],
     )
 
@@ -85,35 +47,22 @@ def settings(p):
     t = p.t
     return panel(
         t(
-            "<b>Как вам отвечать?</b>\n\nКоротко — что делать сейчас.\nУчусь — объяснение на примере.\nСпециалист — метрики, приоритет и проверка результата.",
-            "<b>How should I respond?</b>\n\nBrief gives your next step.\nLearn explains with examples.\nPro adds metrics, priority and verification.",
+            "<b>Как вам отвечать?</b>\n\nКоротко — что делать сейчас.\nУчусь — объяснение на примере.\nСпециалист — метрики, приоритет и проверка результата.\n\n/privacy — данные   /digest — рассылка   /help — помощь",
+            "<b>How should I respond?</b>\n\nBrief gives your next step.\nLearn explains with examples.\nPro adds metrics, priority and verification.\n\n/privacy · Data    /digest · Briefing    /help · Help",
         ),
         [button(("✓ " if p.mode == k else "") + v, "mode:" + k) for k, v in mode_names(t).items()],
         [
             button(("✓ " if p.lang == lang else "") + label, "lang:" + lang)
             for lang, label in [("en", "English"), ("ru", "Русский")]
         ],
-        [
-            button(
-                t("Рассылка", "Digest")
-                + " · "
-                + (f"{p.hour:02}:00 UTC" if p.subscribed else t("выкл.", "off")),
-                "digest",
-            )
-        ],
-        [
-            button(t("Мои данные", "My data"), "privacy"),
-            button(t("Справка", "Help"), "help"),
-        ],
-        nav(t),
     )
 
 
 def privacy(t):
     return panel(
         t(
-            "<b>Ваши данные</b>\n\nВ базе хранятся Telegram ID, настройки, подписка, прогресс и номера ошибок в практике, сохранённые задачи, выбранные CVE и настройки оповещений. Ответы самопроверки хранятся только в памяти до 30 минут бездействия. Снимки и пересылки проверяются на сервере бота без отправки в Gemini. Последние 5 пар вопросов и ответов доступны в оперативной памяти до 30 минут бездействия.\n\nВопросы и контекст получает Gemini. При поиске CVE номер уходит в NVD, FIRST и при необходимости CVE.org. VirusTotal получает только подтверждённый индикатор и может сделать его публичным.\n\nУдаление не затрагивает историю в Telegram и у внешних сервисов. Резервные копии сменяются за семь успешных обновлений.",
-            "<b>Your data</b>\n\nWe store Telegram ID, settings, subscription, practice progress and missed question IDs, saved tasks, saved CVEs and alert preferences. Checkup answers stay in memory for up to 30 minutes of inactivity. Images and forwards are checked on the bot server and stay out of Gemini. The last 5 exchanges are available in memory for 30 minutes of inactivity.\n\nGemini receives questions and context. NVD, FIRST and optionally CVE.org receive CVE IDs. VirusTotal gets only confirmed indicators and may share them publicly.\n\nDeletion does not affect Telegram or third-party records. Server backups rotate after seven successful updates.",
+            "<b>Ваши данные</b>\n\nВ базе остаются Telegram ID, настройки, подписки, избранные CVE и старый учебный прогресс. Память диалога — до 8 пар реплик в ОЗУ на 30 минут бездействия. Сброс — /clear.\n\nПересылки, снимки и ввод /check проверяются локально. При следующем вопросе Gemini может получить категории признаков, без исходного сообщения и адреса. Вопросы и контекст получает бесплатный Gemini. Google может использовать их для улучшения продуктов. Не присылайте секреты.\n\nНомера CVE получают NVD, FIRST и при необходимости CVE.org. VirusTotal получает только выбранный адрес узла или хеш и может его опубликовать. Удаление профиля не затрагивает Telegram и внешние сервисы. Копии сменяются за семь успешных обновлений.",
+            "<b>Your data</b>\n\nStorage includes Telegram ID, settings, subscriptions, saved CVEs and legacy learning progress. Up to eight exchanges stay in RAM for 30 minutes of inactivity. Reset with /clear.\n\nForwards, images and /check input are checked locally. Follow-ups can include signal categories without the original message or address. Free-tier Gemini receives questions and context. Google may use them to improve products. Keep secrets out of chat.\n\nNVD, FIRST and optionally CVE.org receive CVE IDs. VirusTotal only gets a selected host or hash and may publish it. Profile deletion excludes Telegram and external services. Backups rotate after seven successful releases.",
         ),
         [button(t("Очистить диалог", "Clear chat memory"), "clear")],
         [button(t("Удалить мой профиль", "Delete my profile"), "forget")],
@@ -212,10 +161,49 @@ def report(p, item, stats, date):
                 url=f"https://www.virustotal.com/gui/{kind}/{item.value}",
             )
         ],
-        [button(t("Уже открыл ссылку", "Already clicked"), "incident")]
+        [button(t("Уже открыл ссылку", "Already clicked"), "step:link:0")]
         if item.kind != "files"
         else [],
         nav(t),
+    )
+
+
+def sources(code):
+    links = [
+        f'<a href="https://nvd.nist.gov/vuln/detail/{code}">NVD ↗</a>',
+        f'<a href="https://www.cve.org/CVERecord?id={code}">CVE.org ↗</a>',
+    ]
+    if code == "CVE-2021-44228":
+        links.append('<a href="https://logging.apache.org/log4j/2.x/security.html">Apache ↗</a>')
+    return "   ·   ".join(links)
+
+
+def verification(p, code):
+    t = p.t
+    steps = [
+        t(
+            "Определите компонент и версию, которые действительно загружены в рабочей среде. Сверьте с бюллетенем производителя для вашей ветки.",
+            "Identify the component and version actually loaded in production. Compare with the vendor advisory for your release branch.",
+        ),
+        t(
+            "Проверьте применимость исправления к вашей сборке, включая перенесённые патчи. После обновления проверьте каждый работающий экземпляр.",
+            "Check that the fix applies to your build, including vendor backports. After rollout verify every running instance.",
+        ),
+        t(
+            "Повторите проверку зависимостей и убедитесь, что сервис работает штатно. Сохраните номера сборок и результаты.",
+            "Repeat the dependency check and confirm service health. Keep the build IDs and results.",
+        ),
+    ]
+    if code == "CVE-2021-44228":
+        steps[0] = t(
+            "Проверьте версию log4j-core в развёрнутом приложении, включая вложенные JAR. Наличие одного класса не показывает, применено ли исправление. Сверьтесь с бюллетенем Apache для вашей версии Java.",
+            "Inventory log4j-core inside the deployed application, including nested JARs. One class cannot establish patch status. Check the Apache advisory for your Java branch.",
+        )
+    return panel(
+        f"<b>{code}</b>\n\n"
+        + "\n\n".join(f"{i}. {step}" for i, step in enumerate(steps, 1))
+        + "\n\n"
+        + sources(code)
     )
 
 
@@ -273,38 +261,21 @@ def record(p, r, saved, full=False, watching=False):
             + ("…" if len(r.summary) > limit else "")
             + "</blockquote>"
         )
-    links = [
-        Button("NVD ↗", url="https://nvd.nist.gov/vuln/detail/" + r.id),
-        Button("CVE.org ↗", url="https://www.cve.org/CVERecord?id=" + r.id),
-    ]
-    if r.epss is not None:
-        links.append(Button("FIRST ↗", url="https://api.first.org/data/v1/epss?cve=" + r.id))
-    return panel(
-        "\n\n".join(lines),
-        [
-            button(t("Объяснить с ИИ", "Explain with AI"), "explain:" + r.id),
-            button(t("Подробнее", "Details"), "details:" + r.id),
-        ]
-        if not full
-        else [button(t("План защиты с ИИ", "AI mitigation plan"), "explain:" + r.id)],
-        [
-            button(t("Убрать из избранного", "Unsave"), "remove:" + r.id)
+    lines.append(sources(r.id))
+    actions = [button(t("План защиты", "Mitigation plan"), "explain:" + r.id)]
+    if not full:
+        actions.append(button(t("Подробнее", "Details"), "details:" + r.id))
+    else:
+        actions.append(
+            button(t("Убрать", "Unsave"), "remove:" + r.id)
             if saved
-            else button(t("☆ Сохранить", "☆ Save"), "save:" + r.id),
-            button(t("Избранное", "Saved"), "saved"),
-        ],
-        [
-            button(t("Оповещения включены", "Monitoring enabled"), "watch")
-            if watching
-            else button(
-                t("Сообщить о включении в KEV", "Alert me if CISA lists this CVE"), "follow:" + r.id
+            else button(t("Сохранить", "Save"), "save:" + r.id)
+        )
+        if not r.kev:
+            actions.append(
+                button(t("Оповещения", "Alerts"), "watch" if watching else "follow:" + r.id)
             )
-        ]
-        if not r.kev
-        else [button(t("Другие случаи CISA", "Latest CISA entries"), "kev:0")],
-        links,
-        nav(t),
-    )
+    return panel("\n\n".join(lines), actions)
 
 
 async def compare(p, api, codes):

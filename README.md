@@ -12,17 +12,16 @@
 | A forwarded message or a link | Local checks flag mismatched destinations, urgency, requests for codes, shortened links and other warning signs. The bot never visits the supplied URL. |
 | <code>/check example.com</code> | Review the exact domain, public IP or file hash before requesting its VirusTotal report. No files are submitted to VirusTotal. |
 | A screenshot or QR code | Read web addresses from QR codes or scan English and Russian text for signs of deception. Crop out personal details. |
-| <code>/checkup</code> | Answer six questions with buttons. Get a prioritized plan for email, passwords, recovery options, Telegram, updates and backups. Tap a task to see how to fix it and verify the result. |
-| <code>/incident</code> | Follow a three-step recovery guide for a suspicious link, shared password, Telegram account, payment, remote access or downloaded file. |
+| “I shared my Telegram code” | Get all three recovery steps at once. Short incident statements also work for Google accounts, other passwords, payments, remote access, downloads and opened links. Use <code>/incident</code> for a starting point. |
+| “I ended that session. How do I check it worked?” | Continue a conversation without selecting a tool. Use <code>/clear</code> to start fresh. |
+| “What should I check after fixing CVE-2021-44228?” | Ask about a specific CVE with the public report in context. |
 | <code>/radar Chrome</code> | Search CISA KEV by product, vendor, CVE or advisory text. Description-only matches are labeled. Filter for reported ransomware use. Open a result for CISA guidance and opt in to product alerts. |
 | <code>/watch</code> | Follow a vendor or browse recent additions to the CISA catalog. From a CVE report, watch for that specific ID. |
 | <code>/cve CVE-2021-44228 CVE-2023-23397</code> | Compare up to five CVEs. Review known exploitation first, then EPSS and CVSS where available. |
 | <code>CVE-2021-44228</code> | See a sourced CVE record, severity, exploitation signals when available and an optional AI explanation. Save up to ten CVEs. Use <code>/saved</code> to compare the five most recently saved. |
-| “How can I check my active Telegram sessions?” | Tap Simplify or Checklist on the latest Gemini reply, change the response style in <code>/settings</code> or reset context with <code>/clear</code>. |
-| <code>/quiz</code> | Try twelve scenarios with immediate feedback. Use <code>/review</code> to revisit missed questions without changing your original score. Progress survives restarts. |
 | <code>/news</code> | Read five recent headlines from The Hacker News and BleepingComputer. Use <code>/digest</code> to choose a delivery time in UTC. |
 
-Choose **Brief** for immediate next steps, **Learn** for examples and practice, or **Pro** for technical context and verification. Change language in **Settings** or with /language. News headlines and source excerpts retain their original language.
+Choose **Brief** for immediate next steps, **Learn** for examples, or **Pro** for technical context and verification. Change language in **Settings** or with /language. News headlines and source excerpts retain their original language.
 
 ## What the checks mean
 
@@ -32,7 +31,7 @@ The primary source is [NVD](https://nvd.nist.gov/), with [CVE.org](https://www.c
 
 Alerts are opt-in and separate from the daily news digest. Select among twelve preset filters, up to ten products and up to ten individual CVEs. Product alerts use the catalog’s vendor and product labels, ignoring case. Mentions in advisory text expand search results only. A vendor renaming a product may affect coverage. Searching and filtering never subscribes you. Vendor filters use the catalog’s vendor name, with an additional product match for Android. The first check records existing matches without sending them. Hourly checks send up to four new matches per user per run. A failed delivery can be retried. Alerts are best effort and do not establish which products you run.
 
-The checkup is a self-assessment. It cannot inspect a Telegram session or confirm account settings. Its steps link to [Telegram](https://telegram.org/faq#q-how-does-2-step-verification-work), [Google](https://support.google.com/accounts/answer/46526?hl=en) and [FTC](https://consumer.ftc.gov/articles/how-recognize-avoid-phishing-scams) guidance.
+Recovery guidance draws on the [Telegram FAQ](https://telegram.org/faq#q-my-phone-was-stolen-what-do-i-do), [Google Account Help](https://support.google.com/accounts/answer/6294825) and the [FTC](https://consumer.ftc.gov/articles/what-do-if-you-were-scammed). RedBoot cannot inspect your device or confirm that a session was terminated.
 
 ## Run your own instance
 
@@ -51,14 +50,24 @@ cp -n .env.example .env
 | Variable | Purpose |
 | --- | --- |
 | TELEGRAM_TOKEN | Required Telegram bot credential |
-| GEMINI_API_KEY | Enables chat and on-demand explanations |
-| GEMINI_MODEL | Defaults to gemini-flash-lite-latest |
+| GEMINI_API_KEY | Optional key for a dedicated, unbilled Google AI Studio project |
+| GEMINI_FREE_KEY_SHA256 | Lowercase SHA-256 hex digest of the independently verified free key. AI stays off if missing or mismatched. |
 | VIRUSTOTAL_API_KEY | Enables reputation lookups for public domains, IPs, MD5, SHA-1 and SHA-256 |
 | NVD_API_KEY | Optional NVD key |
 | OWNER_ID | Optional numeric Telegram user ID for /stats and /testdigest. The preview goes only to the owner. |
 | DB_PATH | SQLite file, defaults to subscribers.db |
 | REDBOOT_VISION_SOCKET | Optional Unix socket for the [sandboxed image worker](ops/README.md). Otherwise the worker runs as a local subprocess under the bot account. |
 | PORT | Optional HTTP liveness probe at /healthz for web-service hosts |
+
+### Free-tier chat
+
+Verify the exact key's **Free tier** project in [Google AI Studio](https://aistudio.google.com/api-keys). Leave billing disconnected. After verification, set the key in the private environment file. For local setup with a blank pin, this command writes the pin without printing the secret.
+
+```sh
+.venv/bin/python -c 'from dotenv import dotenv_values, set_key; import hashlib; key=dotenv_values(".env")["GEMINI_API_KEY"]; assert key; set_key(".env","GEMINI_FREE_KEY_SHA256",hashlib.sha256(key.encode()).hexdigest(),quote_mode="never")'
+```
+
+Only `gemini-3.5-flash-lite` is used, with no paid fallback, search tools or automatic generation retries. The bot reserves at most 12 attempts per rolling minute and 450 per rolling 24 hours across users. Only timestamps are stored for quota enforcement. Provider limits can be lower. A billing or authorization error disables generation for the rest of the process. Inspections, incident guides and public CVE cards still work. The pin detects key replacement, **not changes to cloud billing**. Disable chat by unsetting the key before changing billing. See [Google billing](https://ai.google.dev/gemini-api/docs/billing).
 
 For screenshot text recognition, install Tesseract with English and Russian language data. QR decoding works without it. The bot accepts JPEG and PNG up to 4 MiB, 6 megapixels and 6000 pixels per side. QR detection takes precedence over OCR. Only HTTP(S) links from the first eight codes are considered. Check the spelling of extracted addresses before requesting a report.
 
@@ -72,10 +81,9 @@ The Oracle Cloud worker checks GitHub main every minute. Each new revision must 
 
 ## Privacy and limits
 
-- Ordinary questions and up to five recent exchanges go to Gemini. Screenshots, forwarded messages and /check input stay out of the AI chat. Avoid sending secrets, including in links. The secret filter is best effort.
-- Checkup answers stay in memory for up to 30 minutes of inactivity. Save my plan stores only the identifiers of open tasks, replacing any previous list. Marking a saved task done removes it. A new assessment alone leaves the previous list intact.
+- Gemini receives ordinary questions plus a bounded context of up to eight exchanges (initial problem and recent turns), with a 12,000-character conversation budget. Raw scans, forwarded text and /check input stay local. Follow-up questions can include fixed signal labels, incident categories, reputation counts or public CVE reports. The [unpaid service terms](https://ai.google.dev/gemini-api/terms) allow Google to use content for product improvement. Do not send secrets or private records. Filtering is best effort.
 - Catalog search terms stay in memory for up to ten minutes of inactivity. Only the public catalog is downloaded. Selected vendor and product names are saved when you choose to follow them.
-- SQLite stores user IDs, settings, saved CVEs, alert topics, seen CVE IDs, saved task IDs, practice results, missed question IDs and delivery state. The bot processes images in memory without adding them to the database. /privacy offers profile deletion. /clear and /start reset temporary chat, checkup, search and pending check state. Saved tasks remain accessible in /checkup. Telegram's own chat history and external provider records are separate.
+- SQLite stores user IDs, preferences, saved CVEs, alert topics, seen CVE IDs and delivery state. Existing quiz and plan data remains deletable through /privacy. Images are processed in memory. /clear and /start reset temporary chat, search and pending check state. Telegram history and external provider records are separate.
 - Chat context expires after 30 minutes of inactivity and may be evicted earlier under memory pressure. Confirmation buttons expire in 10 minutes. Public reports are cached for 15 minutes. Chat, scans and lookups share a budget of eight units per minute per user. Each CVE in a comparison uses one unit. Owner-only /stats shows aggregate handler time, cache use and AI fallback counts since startup. The p95 calculation uses the last 500 handler durations.
 - Keep .env, logs, backups and databases outside version control. Never rely on removing a file from the current tree to erase earlier revisions.
 

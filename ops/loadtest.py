@@ -28,7 +28,7 @@ MIX = (
     "URGENT! Send your code to https://example.com/login",
     "/incident",
     "/settings",
-    "/quiz",
+    "I already entered my password",
     "/check https://example.com/",
     "/watch",
     "/privacy",
@@ -37,15 +37,15 @@ MIX = (
 )
 PERSONAL = (
     "/radar Browser",
-    "/checkup",
-    "/quiz",
+    "I clicked the link",
+    "I already entered my password",
     "/watch",
     "/check https://telegram.org.signin.example.co.uk/?next=https%3A%2F%2Fexample.org",
     "/radar",
-    "/checkup",
+    "I clicked the link",
     "/start",
     "/check https://раypal.com/",
-    "/review",
+    "I gave them remote access",
 )
 clock = time.monotonic
 
@@ -308,7 +308,7 @@ async def main(args):
         await asyncio.sleep(1)
         return httpx.Response(
             200,
-            content=b'data: {"candidates":[{"content":{"parts":[{"text":"Synthetic answer"}]}}]}\n',
+            content=b'data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Synthetic answer"}]}}]}\n',
         )
 
     with tempfile.TemporaryDirectory() as tmp:

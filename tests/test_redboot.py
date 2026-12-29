@@ -14,7 +14,6 @@ from telegram.error import Forbidden
 from redboot import views
 from redboot.app import Interface, deliver
 from redboot.inspect import Target, analyse, target
-from redboot.practice import QUESTIONS
 from redboot.router import Router
 from redboot.services import Limited, Record, Services, articles
 from redboot.storage import Profile, Store
@@ -112,9 +111,7 @@ class Routing(unittest.IsolatedAsyncioTestCase):
         self.router = Router(self.s, self.api, 1)
 
     async def run_route(self, text="", cb=None, uid=1, **other):
-        return await self.router.route(
-            uid, self.s.profile(uid, "ru"), message(text, **other), cb, AsyncMock()
-        )
+        return await self.router.route(uid, self.s.profile(uid, "ru"), message(text, **other), cb)
 
     async def test_buttons(self):
         for action in (
@@ -124,7 +121,6 @@ class Routing(unittest.IsolatedAsyncioTestCase):
             "mode:pro",
             "help",
             "privacy",
-            "quiz",
             "saved",
             "cve",
             "news",
@@ -194,13 +190,6 @@ class Routing(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.s.saved(1))
         self.api.answer.assert_not_awaited()
 
-    async def test_quiz_replay(self):
-        for i, (_, _, right, _) in enumerate(QUESTIONS):
-            for _ in range(2):
-                await self.run_route(cb=f"answer:{i}:{right}")
-        self.assertEqual(self.s.profile(1).correct, len(QUESTIONS))
-        self.assertEqual(self.s.profile(1).progress, len(QUESTIONS))
-
     async def test_history_and_deletion(self):
         await self.run_route("Что такое фишинг?")
         await self.run_route("Подробнее")
@@ -238,6 +227,7 @@ class Routing(unittest.IsolatedAsyncioTestCase):
             await interface.handle(Update(1, message=message(value)), SimpleNamespace(bot=bot))
         self.assertEqual(bot.send_message.await_count, 2)
         self.assertEqual(bot.send_message.await_args.args, (1, "answer"))
+        self.assertIsNone(bot.send_message.await_args.kwargs.get("reply_markup"))
 
     async def test_english_first(self):
         bot = AsyncMock()
@@ -298,10 +288,10 @@ class Adapters(unittest.IsolatedAsyncioTestCase):
         def upstream(req):
             return httpx.Response(
                 200,
-                text='data: {"candidates":[{"content":{"parts":[{"text":"hidden","thought":true},{"text":"ok"}]}}]}\n\n',
+                text='data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"hidden","thought":true},{"text":"ok"}]}}]}\n\n',
             )
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
             api = Services(client)
             api.gemini = "test"
-            self.assertEqual(await api.answer(Profile("ru"), [], "test", AsyncMock()), "ok")
+            self.assertEqual(await api.answer(Profile("ru"), [], "test"), "ok")

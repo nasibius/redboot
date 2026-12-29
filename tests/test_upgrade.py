@@ -75,7 +75,7 @@ class Features(unittest.IsolatedAsyncioTestCase):
         self.p = self.store.profile(1)
 
     async def run_bot(self, text="", cb=None, **fields):
-        return await self.router.route(1, self.p, message(text, **fields), cb, AsyncMock())
+        return await self.router.route(1, self.p, message(text, **fields), cb)
 
     async def test_image_privacy(self):
         photo = [dict(file_id="x", file_unique_id="y", width=20, height=20, file_size=1024)]
@@ -141,17 +141,15 @@ class Features(unittest.IsolatedAsyncioTestCase):
     async def test_ai_followup_bound_to_answer(self):
         self.api.cve.return_value = Record(A, "NVD", "text", 9.9, "3.1", None, "")
         await self.run_bot(cb="explain:" + A)
-        key, _ = self.router.threads[1]
-        await self.run_bot(cb=f"expand:{key}:plain")
-        self.assertEqual(self.router.threads[1][1], A)
-        text, _ = await self.run_bot(cb=f"expand:{key}:plan")
-        self.assertIn("conversation changed", text)
+        await self.run_bot("How do I verify the fix?")
+        self.assertIn(A, str(self.api.answer.await_args.args[1]))
         self.assertEqual(self.api.answer.await_count, 2)
+        await self.run_bot("/clear")
         await self.run_bot("How can I protect my email?")
-        self.assertIsNone(self.router.threads[1][1])
+        self.assertFalse(self.api.answer.await_args.args[1])
         self.api.answer.side_effect = Unavailable
         text, _ = await self.run_bot("What is MFA?")
-        self.assertIn("without AI", text)
+        self.assertIn("authenticator", text)
 
     async def test_recovery_and_keyboard(self):
         for lang in ("en", "ru"):
@@ -160,7 +158,10 @@ class Features(unittest.IsolatedAsyncioTestCase):
             for path in recovery.PATHS:
                 for i in range(4):
                     panels.append(await self.run_bot(cb=f"step:{path}:{i}"))
-                self.assertIn("step:" + path + ":2", str(panels[-1][1]))
+                    self.assertFalse(panels[-1][1].inline_keyboard)
+                    self.assertIn(recovery.PATHS[path][1], panels[-1][0])
+                    for step in recovery.PATHS[path][2]:
+                        self.assertIn(self.p.t(*step), panels[-1][0])
             for text, keys in panels:
                 self.assertLess(len(text), 4096)
                 for row in keys.inline_keyboard:

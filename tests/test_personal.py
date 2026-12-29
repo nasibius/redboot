@@ -5,9 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from redboot import kev, watch
-from redboot.checkup import CHECKS
 from redboot.links import base, redirect
-from redboot.practice import QUESTIONS
 from redboot.router import Router
 from redboot.services import Record
 from redboot.storage import Store
@@ -48,96 +46,19 @@ class UserFlows(unittest.IsolatedAsyncioTestCase):
         self.router = Router(self.store, self.api, 1)
 
     async def run_bot(self, text="", cb=None, uid=1, **fields):
-        result = await self.router.route(
-            uid, self.store.profile(uid), message(text, **fields), cb, AsyncMock()
-        )
+        result = await self.router.route(uid, self.store.profile(uid), message(text, **fields), cb)
         body, markup = result
         self.assertLessEqual(len(body.encode("utf-16-le")), 8192)
         for part in buttons(markup):
             self.assertLessEqual(len(part.encode()), 64)
         return result
 
-    async def complete(self, answers="nyyuyy"):
-        _, keys = await self.run_bot("/checkup")
-        for choice in answers:
-            body, keys = await self.run_bot(cb=find(keys, ":answer:" + choice))
-        return body, keys
-
-    async def test_self_check_is_private_and_resumable(self):
-        self.assertEqual(len(CHECKS), 6)
-        text, keys = await self.complete()
-        self.assertIn("Open tasks · 2", text)
-        self.assertEqual(self.store.plan(1), ())
-        self.assertNotIn("answer", keys.to_json())
-        _, keys = await self.run_bot(cb=find(keys, ":save:"))
-        self.assertEqual(self.store.plan(1), ("mail", "telegram"))
-        await self.run_bot("/clear")
-        self.assertNotIn(1, self.router.checkup.sessions)
-        self.router = Router(self.store, self.api, 1)
-        text, keys = await self.run_bot("/checkup")
-        self.assertIn("Saved.", text)
-        text, keys = await self.run_bot(cb=find(keys, ":task:mail"))
-        self.assertIn("How to verify", text)
-        _, keys = await self.run_bot(cb=find(keys, ":done:mail"))
-        self.assertEqual(self.store.plan(1), ("telegram",))
-        await self.run_bot(cb=find(keys, ":erase:"))
-        self.assertFalse(self.store.plan(1))
+    async def test_retired_flows_do_not_resume(self):
+        for cb in ("quiz", "checkup", "answer:0:0", "cu:stale", "restart"):
+            body, keys = await self.run_bot(cb=cb)
+            self.assertIn("Unknown command", body)
+            self.assertEqual(buttons(keys), ["home"])
         self.api.answer.assert_not_awaited()
-        self.api.catalogue.assert_not_awaited()
-
-    async def test_taps_are_scoped_to_user_and_step(self):
-        _, keys = await self.run_bot("/checkup")
-        tap = find(keys, ":answer:n")
-        await self.run_bot(cb=tap)
-        text, keys = await self.run_bot(cb=tap)
-        self.assertIn("2/6", text)
-        self.assertIn("1/6", (await self.run_bot(cb=tap, uid=2))[0])
-        self.assertIn("1/6", (await self.run_bot(cb=find(keys, ":back:")))[0])
-        await self.run_bot("/clear")
-        self.assertIn("1/6", (await self.run_bot(cb=tap))[0])
-
-    async def test_restart_does_not_replace_plan_without_consent(self):
-        self.store.set_plan(1, ("backup",))
-        _, keys = await self.run_bot("/checkup")
-        await self.run_bot(cb=find(keys, ":new:"))
-        text, keys = await self.complete("yyyyyy")
-        self.assertIn("No open tasks", text)
-        self.assertEqual(self.store.plan(1), ("backup",))
-        text, _ = await self.run_bot(cb=find(keys, ":restore:"))
-        self.assertIn("Open tasks · 1", text)
-
-    async def test_deletion_removes_tasks_and_practice(self):
-        _, keys = await self.complete()
-        await self.run_bot(cb=find(keys, ":save:"))
-        await self.run_bot(cb="answer:0:0")
-        self.assertEqual(self.store.mistakes(1), [0])
-        await self.run_bot("/radar")
-        _, keys = await self.run_bot("/forget")
-        await self.run_bot(cb=find(keys, "delete:"))
-        self.assertFalse(self.store.plan(1))
-        self.assertFalse(self.store.mistakes(1))
-        self.assertNotIn(1, self.router.radar.sessions)
-        self.assertNotIn(1, self.router.checkup.sessions)
-        self.assertEqual(self.store.stats(), (0, 0))
-
-    async def test_review_keeps_first_score_and_survives_duplicate(self):
-        self.assertEqual(len(QUESTIONS), 12)
-        await self.run_bot(cb="answer:0:0")
-        await self.run_bot(cb="answer:0:1")
-        self.assertEqual(self.store.mistakes(1), [0])
-        text, keys = await self.run_bot("/review")
-        self.assertIn("Review", text)
-        await self.run_bot(cb=find(keys, "retry:0:0"))
-        self.assertEqual(self.store.mistakes(1), [0])
-        for _ in range(2):
-            await self.run_bot(cb=find(keys, "retry:0:1"))
-        self.assertFalse(self.store.mistakes(1))
-        p = self.store.profile(1)
-        self.assertEqual((p.correct, p.progress), (0, 1))
-        await self.run_bot(cb="answer:1:2")
-        await self.run_bot(cb="restart")
-        self.assertFalse(self.store.mistakes(1))
-        self.assertEqual(self.store.profile(1).progress, 0)
 
     async def test_radar_filters_paging_and_stale_state(self):
         body, keys = await self.run_bot("/radar BrOwSer")
@@ -186,7 +107,7 @@ class UserFlows(unittest.IsolatedAsyncioTestCase):
     async def test_catalog_works_for_russian_and_html_sensitive_input(self):
         self.store.profile(1)
         self.store.change(1, lang="ru")
-        for command in ("/start", "/quiz", "/checkup", "/watch", "/radar", "/incident"):
+        for command in ("/start", "/help", "/settings", "/watch", "/radar", "/incident"):
             await self.run_bot(command)
         text, _ = await self.run_bot("/radar <abc>")
         self.assertIn("&lt;abc&gt;", text)
@@ -254,7 +175,7 @@ class UserFlows(unittest.IsolatedAsyncioTestCase):
         text, _ = await self.run_bot(cb="rank", uid=2)
         self.assertIn("No saved", text)
 
-    async def test_saved_tasks_and_review_survive_disk_reopen(self):
+    async def test_legacy_data_survives_upgrade_and_is_forgotten(self):
         with tempfile.TemporaryDirectory() as folder:
             db = Path(folder) / "state.db"
             store = Store(db)
@@ -262,15 +183,15 @@ class UserFlows(unittest.IsolatedAsyncioTestCase):
                 store.profile(1, "ru")
                 store.subscribe(1, True)
                 store.change(1, progress=6, correct=4, mode="learn")
-                store.set_plan(1, ("telegram", "mail"))
-                store.score(1, 6, False)
+                with store.db:
+                    store.db.execute("INSERT INTO plans VALUES(1,?)", ('["telegram","mail"]',))
+                    store.db.execute("INSERT INTO mistakes VALUES(1,6)")
                 store.follow(1, "prod:Google · Android", {"CVE-2025-1200"})
             finally:
                 store.db.close()
             store = Store(db)
             try:
-                self.assertEqual(store.plan(1), ("telegram", "mail"))
-                self.assertEqual(store.mistakes(1), [6])
+                self.assertEqual(store.db.execute("SELECT question FROM mistakes").fetchone(), (6,))
                 self.assertEqual(store.profile(1).correct, 4)
                 self.assertTrue(store.profile(1).subscribed)
                 self.assertEqual(store.profile(1).lang, "ru")
@@ -278,6 +199,8 @@ class UserFlows(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("prod:Google · Android", store.watches(1))
                 store.forget(1)
                 self.assertFalse(store.watches(1))
+                for table in ("plans", "mistakes"):
+                    self.assertIsNone(store.db.execute(f"SELECT * FROM {table}").fetchone())
             finally:
                 store.db.close()
 

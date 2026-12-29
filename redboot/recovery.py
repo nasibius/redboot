@@ -1,12 +1,34 @@
 """Static incident response paths. No incident details are written to the profile."""
 
-from .views import Button, button, nav, panel
+import re
+
+from .views import panel
 
 FTC = "https://consumer.ftc.gov/articles/what-do-if-you-were-scammed"
 PHISH = "https://consumer.ftc.gov/articles/how-recognize-avoid-phishing-scams"
 TG = "https://telegram.org/faq#q-my-phone-was-stolen-what-do-i-do"
 
+GOOGLE = "https://support.google.com/accounts/answer/6294825"
+
 PATHS = {
+    "google": (
+        ("Доступ к Google под угрозой", "Google account at risk"),
+        GOOGLE,
+        [
+            (
+                "С доверенного устройства откройте аккаунт Google и смените пароль. Если войти не удаётся, используйте восстановление аккаунта Google.",
+                "On a trusted device, open your Google Account and change the password. If locked out, use Google's account recovery flow.",
+            ),
+            (
+                "В разделе безопасности проверьте недавние события и «Ваши устройства». Завершите незнакомые сеансы. Убедитесь, что телефон и почта для восстановления ваши.",
+                "Under Security, check recent security events and Your devices. Sign out unfamiliar sessions and verify that the recovery phone and email are yours.",
+            ),
+            (
+                "В Gmail проверьте пересылку и фильтры. Удалите чужие правила. Включите двухэтапную аутентификацию и убедитесь, что у чужих сеансов появилась отметка о выходе.",
+                "In Gmail, remove any forwarding rules and filters you didn't create. Enable 2-Step Verification. Confirm that unfamiliar sessions now show as signed out.",
+            ),
+        ],
+    ),
     "payment": (
         ("Оплатил или указал карту", "Paid or shared card details"),
         FTC,
@@ -102,12 +124,12 @@ PATHS = {
         PHISH,
         [
             (
-                "Закройте страницу. Отклоните запросы разрешений и не открывайте загрузки. Если ввели данные, выберите соответствующий сценарий.",
-                "Close the page. Decline permission requests and leave downloads unopened. If you entered details, switch to the matching recovery path.",
+                "Закройте страницу. Отклоните запросы разрешений и не открывайте загрузки. Если ввели пароль, смените его через официальное приложение с доверенного устройства.",
+                "Close the page. Decline permission requests and leave downloads unopened. If you entered a password, change it from a trusted device in the official app.",
             ),
             (
-                "Проверьте список загрузок, разрешения сайта и уведомления браузера. Отзовите незнакомые разрешения. Если что-то скачалось, выберите сценарий для файла.",
-                "Review recent downloads, site permissions and browser notifications. Revoke unexpected permissions. Use the file checklist if something downloaded.",
+                "Проверьте список загрузок, разрешения сайта и уведомления браузера. Отзовите незнакомые разрешения. Не запускайте скачанные файлы.",
+                "Review recent downloads, site permissions and browser notifications. Revoke unexpected permissions. Do not run unexpected downloads.",
             ),
             (
                 "Свяжитесь с отправителем через знакомый канал. Пожалуйтесь на сообщение в приложении. Для рабочей почты сообщите об этом службе безопасности.",
@@ -118,43 +140,74 @@ PATHS = {
 }
 
 
-def guide(p, action):
+# Only classify explicit actions. Quoted requests, conditional questions and
+# negations must not become a claim that someone has lost access or paid.
+ACTIONS = {
+    "payment": r"\bi (?:already |just |also )?(?:paid(?! (?:attention|for my subscription))|sent (?:them )?money|transferred money|shared (?:my )?card|entered (?:my )?card)\b|\b(?:заплатил|оплатил|перев[её]л[аи]? (?:им )?деньги|отправил[аи]? деньги|вв[её]л[аи]? (?:данные |номер )?карт\w*)[аи]?\b",
+    "remote": r"\bi (?:already |just |also )?(?:gave|granted|allowed) .{0,24}remote access|\b(?:дал|разрешил|предоставил)[аи]? .{0,14}удал[её]нн\w* доступ",
+    "login": r"\bi (?:already |just |also )?(?:(?:entered|typed|gave|sent|shared|submitted|provided|used) (?:them |my |a |the |telegram |google |gmail |login ){0,3}(?:password|passcode|code|otp|credentials)|approved (?:the |a )?login)\b|\b(?:вв[её]л|дал|назвал|сообщил|сказал|отправил|передал|скинул)[аи]? (?:им |ему |свой |этот |ей |там |смс[- ]){0,3}(?:пароль|код)\b|подтвердил[аи]? вход",
+    "file": r"\bi (?:already |just |also )?(?:ran|opened|downloaded|installed) (?:a |an |the |that )?(?:file|attachment|apk|exe|installer)\b|\b(?:открыл|скачал|запустил|установил)[аи]? (?:этот )?(?:файл|вложение|apk|exe)\b",
+    "link": r"\bi (?:already |just |only |also )?(?:clicked(?: on)?(?: (?:the |a |that |this )?(?:link|url|it)|(?=[.!?,]|$))|opened (?:the |a |that )?(?:link|url|page))|\b(?:(?:открыл|нажал)[аи]? (?:на )?(?:эту )?ссылк[уеи]|переш[её]л по ссылке|перешл[аи] по ссылке|кликнул[аи]?)\b",
+}
+TELEGRAM = re.compile(r"\b(?:telegram|телеграм[а-я]*|тг)\b", re.I)
+MAIL = re.compile(r"\b(?:gmail|google|гугл\w*)\b", re.I)
+LOCKED = re.compile(
+    r"lost access|locked out|hacked|can't log in|взломал|украли|угнали|потерял[аи]? доступ|не могу войти",
+    re.I,
+)
+
+
+def service(text):
+    if MAIL.search(text):
+        return "google"
+    if TELEGRAM.search(text):
+        return "telegram"
+    return None
+
+
+def recent_service(history):
+    for role, turn in reversed(history[-4:]):
+        if role == "user" and (name := service(turn)):
+            return name
+    return None
+
+
+def detect(text, context=None):
+    clean = re.sub(r"\s+", " ", text.lower().replace("’", "'"))
+    if len(clean) > 300 or re.search(
+        r'\b(?:if|suppose|imagine|если|допустим|представим)\b|["«»]', clean
+    ):
+        return None
+    clauses = re.split(r"[,.;!?]|\b(?:but|но|а|и|and)\b", clean)
+    # A shared subject can describe several actions, e.g. "I clicked and entered my password".
+    if re.search(r"\bi ", clean):
+        clauses = [re.sub(r"^\s*(entered|shared|paid|gave|ran)\b", r"i \1", c) for c in clauses]
+    actions = [
+        c
+        for c in clauses
+        if not re.search(r"\b(?:didn't|did not|haven't|never|not|не|нет|ничего)\b", c)
+    ]
+    account = service(clean)
+    if not account and not re.search(r"mail|bank|почт|банк|instagram|whatsapp", clean):
+        account = context
+    if account and LOCKED.search(clean) and not re.search(r"not hacked|не взломал", clean):
+        return account
+    for key, pattern in ACTIONS.items():
+        if any(re.search(pattern, c) for c in actions):
+            return account if account and key == "login" else key
+    return None
+
+
+def guide(p, key):
     t = p.t
-    parts = action.split(":")
-    if len(parts) != 3 or parts[1] not in PATHS or parts[2] not in ("0", "1", "2", "3"):
+    if key not in PATHS:
         return panel(
             t(
-                "<b>Что произошло?</b>\n\nЕсли затронуты деньги, начните с банка. Не присылайте коды и номера карт.",
-                "<b>What happened?</b>\n\nIf money is involved, start with your payment provider. Keep codes and card numbers out of chat.",
-            ),
-            *[[button(t(*label), "step:" + key + ":0")] for key, (label, _, _) in PATHS.items()],
-            nav(t),
+                "<b>Сначала остановите контакт</b>\n\nНе подтверждайте вход и не отправляйте коды. Если перевели деньги, немедленно свяжитесь с банком через приложение или номер на карте.\n\nОпишите, что уже сделали, одной фразой. Например, «Открыл ссылку» или «Ввёл пароль». Без личных данных.",
+                "<b>Pause contact with the sender</b>\n\nDecline unexpected sign-ins and keep codes private. If you sent money, contact your provider now through its app or the number on your card.\n\nTell me in one sentence what you did. Try “I clicked the link” or “I shared my password”. Leave out personal details.",
+            )
         )
-    _, key, index = parts
     label, source, steps = PATHS[key]
-    i = int(index)
-    if i == len(steps):
-        content = t(
-            "Вы прошли список действий. Я не могу проверить состояние устройства или аккаунта. Если есть другие риски, выберите ещё один сценарий.",
-            "End of the checklist. I can’t verify your device or account. Choose another path if more than one applies.",
-        )
-    else:
-        content = t(*steps[i])
-    progress = "●" * min(i + 1, 3) + "○" * max(0, 2 - i)
-    controls = []
-    if i:
-        controls.append(button(t("← Назад", "← Back"), f"step:{key}:{i - 1}"))
-    if i < len(steps):
-        controls.append(button(t("Готово →", "Done →"), f"step:{key}:{i + 1}"))
-    return panel(
-        f"<b>{t(*label)}</b>  ·  {progress}\n\n{content}",
-        controls,
-        [button(t("Проверить защиту", "Run security checkup"), "checkup")]
-        if i == len(steps)
-        else [],
-        [
-            button(t("Другой случай", "Other situation"), "incident"),
-            Button("Telegram ↗" if source == TG else "FTC ↗", url=source),
-        ],
-        nav(t),
-    )
+    name = {TG: "Telegram", GOOGLE: "Google"}.get(source, "FTC")
+    body = "\n\n".join(f"<b>{i}.</b> {t(*step)}" for i, step in enumerate(steps, 1))
+    return panel(f'<b>{t(*label)}</b>\n\n{body}\n\n<a href="{source}">{name} ↗</a>')

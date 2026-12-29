@@ -147,7 +147,7 @@ class ResourceTests(unittest.IsolatedAsyncioTestCase):
             api.gemini = "fake"
             for _ in range(10):
                 with self.assertRaises(Limited):
-                    await api.answer(Profile("en"), [], "Synthetic", AsyncMock())
+                    await api.answer(Profile("en"), [], "Synthetic")
             self.assertEqual(len(calls), 1)
             self.assertEqual(api.counters["ai_fallback"], 10)
 

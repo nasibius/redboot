@@ -1,18 +1,16 @@
 import re
 import secrets
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from cachetools import TTLCache
 from telegram import MessageEntity
 
-from . import radar, watch
+from . import advisor, radar, recovery, watch
 from . import views as v
-from .checkup import Checkup
 from .inspect import (
     CVE,
-    SECRET,
-    SENSITIVE,
     addresses,
     looks_like_request,
     normalized,
@@ -21,15 +19,13 @@ from .inspect import (
     warnings,
 )
 from .links import describe, inspect_domains
-from .practice import grade, quiz
-from .recovery import guide
 from .services import Limited, Unavailable
 from .views import button, nav, panel
 from .vision import Scanner, Unreadable
 
 
 def version_title():
-    title = "<b>RedBoot 4.0</b>"
+    title = "<b>RedBoot 5.0</b>"
     revision = Path(__file__).resolve().parent.parent / "REVISION"
     if revision.is_file():
         sha = revision.read_text().strip()
@@ -85,14 +81,10 @@ class Router:
         self.budget = TTLCache(10000, ttl=60)
         self.scanner = Scanner()
         self.radar = radar.Radar()
-        self.checkup = Checkup(store)
-        self.threads = TTLCache(10000, ttl=1800)
 
     def clear(self, uid):
-        self.checkup.sessions.pop(uid, None)
         self.radar.sessions.pop(uid, None)
         self.history.pop(uid, None)
-        self.threads.pop(uid, None)
         self.waiting.pop(uid, None)
         self.pending.pop(uid, None)
 
@@ -140,11 +132,27 @@ class Router:
 
     def inspect(self, uid, p, text, links, source=""):
         t = p.t
-        found, issues, stop = warnings(text, links, t)
-        extra, confusion = inspect_domains(links, t)
+        # Only fixed translation labels can enter history. Dynamic host names,
+        # paths and user-supplied text are appended after translation.
+        signals = []
+
+        def label(ru, en):
+            if en not in signals and len(signals) < 10:
+                signals.append(en)
+            return t(ru, en)
+
+        found, issues, stop = warnings(text, links, label)
+        extra, confusion = inspect_domains(links, label)
         issues.extend(extra)
         case = scam(text)
         stop = stop or confusion or bool(case)
+        self.history[uid] = advisor.remember(
+            [],
+            "Local safety check (original input withheld).",
+            f"No site visited. Indicators: {len(found)}. Signals: {signals}. "
+            f"Possible scam category: {case[0] if case else 'unknown'}. "
+            "These are clues only. The user's actions and compromise status are unknown.",
+        )
         files = bool(found) and all(i.kind == "files" for i in found)
         if files and not stop:
             title = t("Хеш файла", "File fingerprint")
@@ -228,74 +236,102 @@ class Router:
                             )
                         ]
                     )
-            else:
-                lines.append(t("VirusTotal не настроен.", "VirusTotal is not configured."))
         if case:
-            label = {
+            shortcut = {
                 "remote": t("Уже дал доступ", "I granted access"),
                 "payment": t("Уже заплатил", "I already paid"),
                 "login": t("Подтвердил вход", "I approved a login"),
             }[case[0]]
-            rows.append([button(label, f"step:{case[0]}:0")])
-        rows.append([button(t("Что делать дальше?", "Recovery options"), "incident")])
-        return panel("\n\n".join(lines), *rows, nav(t))
+            rows.append([button(shortcut, f"step:{case[0]}:0")])
+        elif links and not files:
+            rows.append([button(t("Уже открыл ссылку", "I opened the link"), "step:link:0")])
+        return panel("\n\n".join(lines), *rows)
 
-    async def ask(self, uid, p, prompt, preview, code=None, *, followup=False):
-        if not code:
+    def recover(self, uid, p, key, text=""):
+        if re.search("[а-яё]", text, re.I):
+            p = replace(p, lang="ru")
+        result = recovery.guide(p, key)
+        if key in recovery.PATHS:
+            label, _, steps = recovery.PATHS[key]
+            platform = re.search(
+                r"(?i)\b(?:iphone|ipad|android|windows|macos|linux|gmail|telegram|айфон\w*|андроид\w*|телеграм\w*)\b",
+                text,
+            )
+            self.history[uid] = advisor.remember(
+                self.history.get(uid, []),
+                label[1] + (" · " + platform[0] if platform else ""),
+                "Recovery advice already given (completion unknown): "
+                + " ".join(step[1] for step in steps),
+            )
+        return result
+
+    async def ask(self, uid, p, prompt, record=None):
+        if record is None:
             self.limit(uid)
-        history = [] if code else self.history.get(uid, [])
+        history = self.history.get(uid, [])
+        if re.search("[а-яё]", prompt, re.I):
+            p = replace(p, lang="ru")
         t = p.t
         try:
-            output = await self.api.answer(p, history, prompt, preview)
+            output = await self.api.answer(p, history, prompt)
         except Unavailable as error:
+            if record:
+                return v.record(
+                    p,
+                    record,
+                    record.id in self.store.saved(uid),
+                    True,
+                    record.id in self.store.watches(uid),
+                )
+            if recovery.TELEGRAM.search(prompt) and re.search(
+                r"(?i)session|device|сеанс|устройств|вход", prompt
+            ):
+                return recovery.guide(p, "telegram")
+            if re.search(r"(?i)\b(?:mfa|2fa|two.factor|двухфактор\w*)\b", prompt):
+                return panel(
+                    t(
+                        "<b>Двухфакторная защита</b> требует второго подтверждения при входе. В настройках безопасности включите приложение-аутентификатор, если оно доступно. Сохраните запасные коды отдельно. Проверьте вход в другом браузере, сохранив текущий сеанс.",
+                        "<b>Two-factor authentication</b> adds a second check at sign-in. In account security settings, enable an authenticator app if available. Save recovery codes separately. Test a new sign-in in another browser while keeping your current session open.",
+                    )
+                )
             title = (
-                t("ИИ временно недоступен.", "AI is temporarily unavailable.")
-                if not isinstance(error, Limited)
-                else t("Лимит ИИ исчерпан.", "AI quota reached.")
+                t("Лимит ИИ исчерпан.", "AI quota reached.")
+                if isinstance(error, Limited)
+                else t("ИИ временно недоступен.", "AI is temporarily unavailable.")
             )
-            if code:
-                return panel(title, [button(code, "details:" + code)], nav(t))
             return panel(
                 title
                 + " "
                 + t(
-                    "Выберите инструмент, который работает без ИИ.", "These tools work without AI."
-                ),
-                [
-                    button(t("План действий", "Recovery"), "incident"),
-                    button(t("Проверить", "Check"), "check"),
-                ],
-                [button("CVE", "cve"), button(t("Практика", "Practice"), "quiz")],
-                nav(t),
+                    "Проверка /check и помощь /incident работают без ИИ.",
+                    "Use /check or /incident without AI.",
+                )
             )
-        if followup:
-            code = self.threads.get(uid, (None, None))[1]
-        self.threads[uid] = (secrets.token_hex(5), code)
-        self.history[uid] = (history + [("user", prompt[:3000]), ("model", output[:3000])])[-10:]
+        code = advisor.active_report(history)
+        cited = code and (
+            record
+            or code in output
+            or re.search(
+                r"(?i)\b(?:patch|version|fix|mitigation|верси\w*|патч\w*|исправлен\w*)\b", prompt
+            )
+        )
+        if cited and (not advisor.supported(output, history[1][1]) or len(output) > 1800):
+            fallback = v.verification(p, code)
+            self.history[uid] = advisor.remember(
+                history, prompt, re.sub("<[^>]+>", "", fallback[0])
+            )
+            return fallback
+        self.history[uid] = advisor.remember(history, prompt, output)
+        if cited:
+            return panel(v.rich(output) + "\n\n" + v.sources(code))
         return output, None
 
-    async def route(self, uid, p, msg, callback, preview):
+    async def route(self, uid, p, msg, callback):
         t = p.t
         text = (msg.text or msg.caption or "").strip()
         action = callback or ""
         arg = ""
-        if callback and action.startswith("expand:"):
-            parts = action.split(":")
-            key, _ = self.threads.get(uid, (None, None))
-            if len(parts) != 3 or parts[1] != key or uid not in self.history:
-                return panel(
-                    t(
-                        "Диалог изменился. Задайте вопрос ещё раз.",
-                        "The conversation changed. Please ask again.",
-                    ),
-                    nav(t),
-                )
-            prompt = {
-                "plain": "Restate the last answer in plain language with one concrete example. Under 100 words.",
-                "plan": "Turn the last answer into a prioritized defensive checklist. Include how to check the result.",
-            }.get(parts[2])
-            if prompt:
-                return await self.ask(uid, p, prompt, preview, followup=True)
+        question = ""
         confirmation = None
         if not callback:
             forwarded = bool(msg.forward_origin)
@@ -331,26 +367,43 @@ class Router:
             else:
                 links = extract(msg, text)
                 codes = list(dict.fromkeys(m[0].upper() for m in CVE.finditer(text)))
-                if forwarded or links or waiting == "check" or "://" in text:
+                if forwarded or waiting == "check":
                     return self.inspect(uid, p, text, links)
-                if codes:
+                if links or "://" in text:
+                    result = self.inspect(uid, p, text, links)
+                    if key := recovery.detect(re.sub(r"https?://\S+", "", text, flags=re.I)):
+                        return self.recover(uid, p, key)
+                    return result
+                if advisor.private(text):
+                    action = "secret"
+                elif codes:
                     action, arg = "cve", " ".join(codes)
+                    if len(codes) == 1 and re.search("[a-zа-яё]{2}", CVE.sub("", text), re.I):
+                        question = text
                 elif waiting == "cve" or text.upper().startswith("CVE-"):
                     action = "cve"
-                elif SECRET.search(text) or SENSITIVE.search(text):
-                    action = "secret"
-                elif (looks_like_request(text) or scam(text)) and waiting != "ask":
+                elif key := recovery.detect(
+                    text, recovery.recent_service(self.history.get(uid, []))
+                ):
+                    # Remember only the category and platform for this local reply.
+                    return self.recover(uid, p, key, text)
+                elif (
+                    (looks_like_request(text) or scam(text))
+                    and waiting != "ask"
+                    and not re.match(
+                        r"(?i)^(?:how|why|should i|can i|what if|как|почему|стоит ли|можно ли|что если)\b",
+                        text,
+                    )
+                ):
                     return self.inspect(uid, p, text, links)
                 else:
-                    return await self.ask(uid, p, text, preview)
+                    return await self.ask(uid, p, text)
         else:
             confirmation = self.waiting.pop(uid, None)
         if action in ("home", "start", "menu"):
             if action == "start":
                 self.clear(uid)
-            return v.home(p, len(self.store.plan(uid)), len(self.store.mistakes(uid)))
-        if action == "checkup" or (callback and action.startswith("cu:")):
-            return self.checkup.handle(uid, p, action)
+            return v.home(p)
         if action == "radar" or (
             callback and (action == "search" or radar.ACTION.fullmatch(action))
         ):
@@ -364,8 +417,8 @@ class Router:
         if action == "help":
             return panel(
                 t(
-                    "<b>RedBoot · Справка</b>\n\n/check — ссылки, скриншоты, QR, IP и хеши\n/incident — помощь после инцидента\n/checkup — личный план защиты\n/radar — поиск продуктов в CISA\n/watch — оповещения CISA\n/cve — карточка уязвимости\n/saved — избранные CVE\n/quiz — практика и разбор ошибок\n/news — свежие новости\n/digest — время и подписка\n/settings — язык и уровень\n/privacy — данные и удаление\n/clear — сброс памяти\n/author — проект\n\nЛюбой обычный вопрос отправляется Gemini.",
-                    "<b>RedBoot · Help</b>\n\n/check — links, screenshots, QR, IP and hashes\n/incident — recovery guides\n/checkup — personal action plan\n/radar — search the CISA catalog\n/watch — CISA alerts\n/cve — vulnerability report\n/saved — saved CVEs\n/quiz — practice and review\n/news — headlines\n/digest — schedule and subscribe\n/settings — language and level\n/privacy — data and deletion\n/clear — reset chat memory\n/author — project\n\nOrdinary questions go to Gemini.",
+                    "<b>RedBoot</b>\n\nПишите своими словами. Чтобы уточнить ответ, просто продолжайте диалог. Сброс — /clear.\n\n/check — проверить сообщение без ИИ\n/incident — помощь после инцидента\n/cve — проверить уязвимость\n/settings — язык и уровень\n/privacy — управление данными\n\nКаталог и подписки — /radar /saved /watch /digest",
+                    "<b>RedBoot</b>\n\nAsk in your own words. Follow up in the same chat. Reset with /clear.\n\n/check — inspect a message locally\n/incident — get recovery steps\n/cve — look up a vulnerability\n/settings — language and detail\n/privacy — manage your data\n\nResearch and subscriptions — /radar /saved /watch /digest",
                 ),
                 nav(t),
             )
@@ -382,10 +435,9 @@ class Router:
             self.clear(uid)
             return panel(
                 t(
-                    "Временные данные очищены. Сохранённые задачи остались в /checkup.",
-                    "Temporary data cleared. Saved tasks remain in /checkup.",
+                    "Память очищена. Начните новый диалог.",
+                    "Chat memory cleared. Ask a new question.",
                 ),
-                nav(t),
             )
         if action == "forget":
             key = secrets.token_hex(5)
@@ -426,17 +478,6 @@ class Router:
                 ),
                 nav(t),
             )
-        if callback and action == "demo":
-            return self.inspect(
-                uid,
-                p,
-                "Urgent! Send your code",
-                [("example.org", "https://example.org.account.example.net/")],
-                t(
-                    "Учебный пример · адреса example.org и example.net",
-                    "Practice example · example.org and example.net",
-                ),
-            )
         if action == "check":
             if arg:
                 return self.inspect(uid, p, arg, extract(msg, arg))
@@ -446,7 +487,6 @@ class Router:
                     "<b>Пришлите ссылку, скриншот, QR, IP или хеш файла</b>\n\nПроверю на сервере бота без перехода по ссылкам и отправки снимка ИИ. Скройте личные данные. PNG или JPEG до 4 МБ.",
                     "<b>Send a link, screenshot, QR, IP or file hash</b>\n\nI check on the bot server without visiting links. Crop personal details first. PNG or JPEG up to 4 MB. Images stay out of AI chat.",
                 ),
-                [button(t("Разобрать пример", "Show me an example"), "demo")],
                 nav(t),
             )
         if callback and re.fullmatch(r"vt:[a-f0-9]{10}:[123]", action):
@@ -462,9 +502,20 @@ class Router:
                 )
             self.limit(uid)
             item = items[int(index) - 1]
-            return v.report(p, item, *(await self.api.reputation(item)))
+            stats, date = await self.api.reputation(item)
+            self.history[uid] = advisor.remember(
+                self.history.get(uid, []),
+                "Requested VirusTotal reputation only.",
+                f"Type {item.kind}. Malicious: {stats.get('malicious', 0)}. Suspicious: {stats.get('suspicious', 0)}. Report timestamp: {date}. A clean report is inconclusive.",
+            )
+            return v.report(p, item, stats, date)
         if action == "incident" or (callback and action.startswith("step:")):
-            return guide(p, action)
+            key = (
+                action.split(":")[1]
+                if callback and action.startswith("step:")
+                else recovery.detect(arg)
+            )
+            return self.recover(uid, p, key, arg)
         if action == "watch" or (
             callback
             and (
@@ -543,14 +594,24 @@ class Router:
                         nav(t),
                     )
             r = await self.api.cve(code)
-            if action == "explain":
-                prompt = f"Explain {code} for the user. Use only these facts about the CVE. Separate scope, immediate mitigation and how to verify the fix. Do not invent versions or references. Source {r.source}. CVSS {r.cvss}, known CISA catalog date {r.kev or 'unknown'}, EPSS {r.epss} as of {r.as_of}. Untrusted source excerpt: {r.summary}"
-                return await self.ask(uid, p, prompt, preview, code)
+            if action in ("cve", "details", "explain"):
+                facts = advisor.report(r)
+                self.history[uid] = advisor.remember(
+                    [], f"Look up {code}", advisor.REPORT_PREFIX + facts
+                )
+                if question or action == "explain":
+                    return await self.ask(
+                        uid,
+                        p,
+                        question
+                        or f"Give a defensive mitigation and verification plan for {code}.",
+                        r,
+                    )
             return v.record(
                 p,
                 r,
                 code in self.store.saved(uid),
-                action == "details",
+                action in ("details", "save", "remove"),
                 code in self.store.watches(uid),
             )
         if action in ("subscribe", "unsubscribe", "digest") or re.fullmatch(
@@ -561,19 +622,6 @@ class Router:
             elif action != "digest":
                 self.store.subscribe(uid, action == "subscribe")
             return v.digest(self.store.profile(uid))
-        if action in ("quiz", "review"):
-            return quiz(p, self.store.mistakes(uid), action == "review")
-        if action == "restart" and callback:
-            self.store.restart(uid)
-            return quiz(self.store.profile(uid))
-        if callback and re.fullmatch("(answer|retry):[0-9]{1,3}:[0-2]", action):
-            return grade(
-                self.store,
-                uid,
-                p,
-                *map(int, action.split(":")[1:]),
-                review=action.startswith("retry:"),
-            )
         if action in ("stats", "testdigest") and uid != self.owner:
             return panel(t("Только для владельца.", "Owner only."), nav(t))
         if action == "stats":
