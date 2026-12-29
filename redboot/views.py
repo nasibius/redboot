@@ -29,28 +29,49 @@ def mode_names(t):
     }
 
 
-def home(p):
+def home(p, tasks=0, missed=0):
     t = p.t
     title = f"🐺 <b>RedBoot</b>  ·  {mode_names(t)[p.mode]}"
     return panel(
         title
         + "\n\n"
         + t(
-            "Перешлите подозрительное сообщение, ссылку или снимок экрана. Я проверю признаки обмана и прочитаю QR без перехода по ссылке.\n\n"
-            "Для сравнения пришлите до пяти CVE. Для экстренной помощи выберите «Что делать?».\n\n<i>Скройте личные данные. На обычные вопросы отвечает Gemini.</i>",
-            "Forward a suspicious message, paste a link or send a screenshot. I can read QR codes without opening them.\n\n"
-            "Send up to five CVE IDs to compare risks. Already clicked? Start with recovery.\n\n<i>Hide personal details. Gemini handles chat questions.</i>",
+            "Перешлите подозрительное сообщение, ссылку или скриншот. Я проверю признаки обмана без перехода по ссылкам. Если уже ответили, откройте «Что делать?».",
+            "Forward a suspicious message, link or screenshot. I’ll look for signs of a scam without opening links. Already responded? Choose Recovery.",
+        )
+        + "\n\n"
+        + (
+            t("Открытые задачи", "Open tasks") + f"  ·  {tasks}"
+            if tasks
+            else t(
+                "Пройдите 6 вопросов и получите личный план защиты.",
+                "Answer six quick questions for a personal security plan.",
+            )
+        )
+        + "\n\n"
+        + t(
+            "<i>Скройте личные данные. На обычные вопросы отвечает Gemini.</i>",
+            "<i>Hide personal details. Gemini handles chat questions.</i>",
         ),
         [
             button(t("🔎 Проверить", "🔎 Check message"), "check"),
             button(t("🛟 Что делать?", "🛟 Recovery"), "incident"),
         ],
         [
-            button(t("🛡 Уязвимости", "🛡 CVE lookup"), "cve"),
+            button(
+                t("🛡 Мой план", "🛡 My plan") if tasks else t("🛡 Самопроверка", "🛡 Checkup"),
+                "checkup",
+            ),
+            button(
+                t("🎯 Практика", "🎯 Practice") + (" · ↺ " + str(missed) if missed else ""), "quiz"
+            ),
+        ],
+        [
+            button(t("📋 Уязвимости", "📋 CVE lookup"), "cve"),
             button(t("🔔 Оповещения", "🔔 Alerts"), "watch"),
         ],
         [
-            button(t("🎯 Практика", "🎯 Practice"), "quiz"),
+            button(t("📡 Каталог CISA", "📡 CISA radar"), "radar"),
             button(t("🗞 Новости", "🗞 Briefing"), "news"),
         ],
         [
@@ -91,8 +112,8 @@ def settings(p):
 def privacy(t):
     return panel(
         t(
-            "<b>Ваши данные</b>\n\nВ базе хранятся Telegram ID, настройки, подписка, прогресс, выбранные CVE и настройки оповещений. Снимки и пересылки проверяются на сервере бота без отправки в Gemini. Последние 5 пар вопросов и ответов доступны в оперативной памяти до 30 минут бездействия.\n\nВопросы и контекст получает Gemini. При поиске CVE номер уходит в NVD, FIRST и при необходимости CVE.org. VirusTotal получает только подтверждённый индикатор и может сделать его публичным.\n\nУдаление не затрагивает историю в Telegram и у внешних сервисов. Резервные копии сменяются за семь успешных обновлений.",
-            "<b>Your data</b>\n\nWe store Telegram ID, settings, subscription, practice progress, saved CVEs and alert preferences. Images and forwards are checked on the bot server and stay out of Gemini. The last 5 exchanges are available in memory for 30 minutes of inactivity.\n\nGemini receives questions and context. NVD, FIRST and optionally CVE.org receive CVE IDs. VirusTotal gets only confirmed indicators and may share them publicly.\n\nDeletion does not affect Telegram or third-party records. Server backups rotate after seven successful updates.",
+            "<b>Ваши данные</b>\n\nВ базе хранятся Telegram ID, настройки, подписка, прогресс и номера ошибок в практике, сохранённые задачи, выбранные CVE и настройки оповещений. Ответы самопроверки хранятся только в памяти до 30 минут бездействия. Снимки и пересылки проверяются на сервере бота без отправки в Gemini. Последние 5 пар вопросов и ответов доступны в оперативной памяти до 30 минут бездействия.\n\nВопросы и контекст получает Gemini. При поиске CVE номер уходит в NVD, FIRST и при необходимости CVE.org. VirusTotal получает только подтверждённый индикатор и может сделать его публичным.\n\nУдаление не затрагивает историю в Telegram и у внешних сервисов. Резервные копии сменяются за семь успешных обновлений.",
+            "<b>Your data</b>\n\nWe store Telegram ID, settings, subscription, practice progress and missed question IDs, saved tasks, saved CVEs and alert preferences. Checkup answers stay in memory for up to 30 minutes of inactivity. Images and forwards are checked on the bot server and stay out of Gemini. The last 5 exchanges are available in memory for 30 minutes of inactivity.\n\nGemini receives questions and context. NVD, FIRST and optionally CVE.org receive CVE IDs. VirusTotal gets only confirmed indicators and may share them publicly.\n\nDeletion does not affect Telegram or third-party records. Server backups rotate after seven successful updates.",
         ),
         [button(t("Очистить диалог", "Clear chat memory"), "clear")],
         [button(t("Удалить мой профиль", "Delete my profile"), "forget")],

@@ -1,6 +1,7 @@
 """CISA KEV catalogue, per-user subscriptions and change-only delivery."""
 
 import asyncio
+import hashlib
 import re
 from html import escape
 
@@ -30,7 +31,18 @@ VENDORS = {
 }
 
 
+def product_topic(row):
+    return f"prod:{row.vendor} · {row.product}"
+
+
+def product_id(topic):
+    return hashlib.sha256(topic.encode()).hexdigest()[:20]
+
+
 def matches(entries, topic):
+    if topic.startswith("prod:"):
+        name = topic.casefold()
+        return {code for code, row in entries.items() if product_topic(row).casefold() == name}
     if topic in VENDORS:
         return {
             code
@@ -50,7 +62,14 @@ def main_panel(p, topics):
             "Choose vendors to follow. I check CISA’s Known Exploited Vulnerabilities catalog hourly and notify you of new matches. Tap again to stop.",
         ),
     ]
-    codes = sorted(set(topics) - VENDORS.keys())
+    products = sorted(k for k in topics if k.startswith("prod:"))
+    codes = sorted(k for k in topics if CVE.fullmatch(k))
+    if products:
+        lines.append(
+            t("Продукты · нажмите × для отключения", "Products · tap × to stop tracking")
+            + "\n"
+            + "\n".join(f"{i}. {escape(k[5:])}" for i, k in enumerate(products, 1))
+        )
     if codes:
         lines.append(t("Отдельные CVE", "Individual CVEs") + "  ·  " + str(len(codes)))
     buttons = [
@@ -60,6 +79,11 @@ def main_panel(p, topics):
     return panel(
         "\n\n".join(lines),
         *[buttons[i : i + 3] for i in range(0, len(buttons), 3)],
+        [button(t("🔎 Найти продукт", "🔎 Find a product"), "search")],
+        *[
+            [button(f"× {i}  " + k[5:42], "offprod:" + product_id(k))]
+            for i, k in enumerate(products, 1)
+        ],
         *[[button("× " + code, "off:" + code)] for code in codes],
         [
             button(t("Последние случаи", "Latest entries"), "kev:0"),
@@ -120,6 +144,11 @@ async def handle(router, uid, p, action):
         )
     if action == "confirmstop":
         store.unwatch(uid)
+    elif action.startswith("offprod:"):
+        for topic in topics:
+            if topic.startswith("prod:") and product_id(topic) == action.split(":", 1)[1]:
+                store.unwatch(uid, topic)
+                break
     elif action.startswith(("follow:", "off:")):
         op, topic = action.split(":", 1)
         if topic not in VENDORS and not CVE.fullmatch(topic):
@@ -127,7 +156,7 @@ async def handle(router, uid, p, action):
         if op == "off":
             store.unwatch(uid, topic)
         elif topic not in topics:
-            if topic not in VENDORS and len(set(topics) - VENDORS.keys()) >= 10:
+            if topic not in VENDORS and sum(bool(CVE.fullmatch(k)) for k in topics) >= 10:
                 return panel(
                     t("Уже отслеживаете 10 CVE.", "You are already tracking 10 individual CVEs."),
                     [button(t("Оповещения", "Alerts"), "watch")],
@@ -165,6 +194,9 @@ async def deliver_alerts(router, bot):
     except Unavailable:
         return
     by_topic = {}
+    product_index = {}
+    for row in entries.values():
+        product_index.setdefault(product_topic(row).casefold(), set()).add(row.code)
     for index, uid in enumerate(users):
         if index and index % 25 == 0:
             await asyncio.sleep(0)
@@ -172,7 +204,11 @@ async def deliver_alerts(router, bot):
         pending = set()
         for topic, seen in topics.items():
             if topic not in by_topic:
-                by_topic[topic] = matches(entries, topic)
+                by_topic[topic] = (
+                    product_index.get(topic.casefold(), set())
+                    if topic.startswith("prod:")
+                    else matches(entries, topic)
+                )
             pending.update(by_topic[topic] - seen)
         if not pending:
             continue

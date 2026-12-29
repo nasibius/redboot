@@ -35,6 +35,18 @@ MIX = (
     "/saved",
     "/help",
 )
+PERSONAL = (
+    "/radar Browser",
+    "/checkup",
+    "/quiz",
+    "/watch",
+    "/check https://telegram.org.signin.example.co.uk/?next=https%3A%2F%2Fexample.org",
+    "/radar",
+    "/checkup",
+    "/start",
+    "/check https://раypal.com/",
+    "/review",
+)
 clock = time.monotonic
 
 
@@ -61,7 +73,7 @@ class Simulator:
         self.calls = Counter()
         self.ai_users = set()
         self.expected_cves = 0
-        self.ai_answers = self.cve_answers = 0
+        self.ai_answers = self.cve_answers = self.radar_answers = self.expected_radar = 0
         self.window = deque()
         self.arrivals = {}
         self.duplicates = self.rejected = self.peak_tasks = self.peak_queue = 0
@@ -93,7 +105,12 @@ class Simulator:
                 )
             if name == "sendMessage":
                 self.ai_answers += int(data["text"] == "Synthetic answer")
-                self.cve_answers += int("CVE-2025-" in data["text"])
+                if self.args.scenario == "personal":
+                    self.radar_answers += int(
+                        "CISA KEV explorer" in data["text"] and "CVE-2025-" in data["text"]
+                    )
+                else:
+                    self.cve_answers += int("CVE-2025-" in data["text"])
                 self.duplicates += int(uid in self.sent)
                 self.sent[uid] = clock() - self.arrivals[uid]
                 result = {
@@ -138,6 +155,7 @@ class Simulator:
             "ai_requests": len(self.ai_users),
             "ai_answers": self.ai_answers,
             "cve_answers": self.cve_answers,
+            "radar_answers": self.radar_answers,
             "non_ai_p95_ms": pct(
                 95, sorted(v for k, v in self.sent.items() if k not in self.ai_users)
             ),
@@ -157,6 +175,7 @@ class Simulator:
             or self.duplicates
             or profiles != self.args.users
             or self.ai_answers != len(self.ai_users)
+            or self.radar_answers != self.expected_radar
             or self.cve_answers != self.expected_cves
             or api.counters["error"]
             or api.counters["limited"]
@@ -179,6 +198,9 @@ class Simulator:
                     uid = i + 1
                     self.arrivals[uid] = at
                     text = MIX[i % len(MIX)]
+                    if self.args.scenario == "personal":
+                        text = PERSONAL[i % len(PERSONAL)]
+                        self.expected_radar += int(text.startswith("/radar"))
                     if self.args.scenario == "ai" and i % 2 == 0:
                         text = "What is MFA?"
                     if self.args.scenario == "regular":
@@ -301,6 +323,18 @@ async def main(args):
                 await scan_subscriptions(router, args.users)
             else:
                 api.cache["cisa-kev"] = {}
+                if args.scenario == "personal":
+                    api.cache["cisa-kev"] = {
+                        f"CVE-2025-{i}": kev.Entry(
+                            f"CVE-2025-{i}",
+                            "Example",
+                            "Browser" if i % 10 == 0 else "Mail",
+                            "2025-01-01",
+                            "Update",
+                            False,
+                        )
+                        for i in range(1000, 3000)
+                    }
                 await Simulator(args).run(router)
         store.db.close()
 
@@ -309,7 +343,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--users", type=int, default=3000)
     parser.add_argument(
-        "--scenario", choices=("mixed", "core", "ai", "regular", "alerts"), default="mixed"
+        "--scenario",
+        choices=("mixed", "core", "ai", "regular", "alerts", "personal"),
+        default="mixed",
     )
     parser.add_argument("--rate", type=float, default=0, help="offered users/s, 0 for one burst")
     parser.add_argument("--delay", type=int, default=50, help="simulated Bot API latency in ms")

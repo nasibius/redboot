@@ -1,14 +1,14 @@
 import re
 import secrets
 import sys
-from html import escape
 from pathlib import Path
 
 from cachetools import TTLCache
 from telegram import MessageEntity
 
+from . import radar, watch
 from . import views as v
-from . import watch
+from .checkup import Checkup
 from .inspect import (
     CVE,
     SECRET,
@@ -16,9 +16,11 @@ from .inspect import (
     addresses,
     looks_like_request,
     normalized,
+    scam,
     target,
     warnings,
 )
+from .links import describe, inspect_domains
 from .practice import grade, quiz
 from .recovery import guide
 from .services import Limited, Unavailable
@@ -27,7 +29,7 @@ from .vision import Scanner, Unreadable
 
 
 def version_title():
-    title = "<b>RedBoot 3.0</b>"
+    title = "<b>RedBoot 4.0</b>"
     revision = Path(__file__).resolve().parent.parent / "REVISION"
     if revision.is_file():
         sha = revision.read_text().strip()
@@ -38,6 +40,7 @@ def version_title():
 
 def extract(message, text):
     links = []
+    remainder = bytearray((message.text or message.caption or text).encode("utf-16-le"))
     for entity in message.entities or message.caption_entities:
         if entity.type == MessageEntity.TEXT_LINK:
             label = (
@@ -46,6 +49,7 @@ def extract(message, text):
                 else message.parse_caption_entity(entity)
             )
             links.append((label, entity.url or ""))
+
         elif entity.type == MessageEntity.URL:
             raw = (
                 message.parse_entity(entity)
@@ -53,6 +57,12 @@ def extract(message, text):
                 else message.parse_caption_entity(entity)
             )
             links.append(("", normalized(raw)))
+        else:
+            continue
+        start = 2 * entity.offset
+        remainder[start : start + 2 * entity.length] = b" \x00" * entity.length
+    if links:
+        links += [("", url) for url in addresses(remainder.decode("utf-16-le", errors="replace"))]
     if not links:
         raw = normalized(text)
         links = [("", raw)] if target(raw) else [("", url) for url in addresses(text)]
@@ -74,9 +84,13 @@ class Router:
         self.waiting = TTLCache(3000, ttl=600)
         self.budget = TTLCache(10000, ttl=60)
         self.scanner = Scanner()
+        self.radar = radar.Radar()
+        self.checkup = Checkup(store)
         self.threads = TTLCache(10000, ttl=1800)
 
     def clear(self, uid):
+        self.checkup.sessions.pop(uid, None)
+        self.radar.sessions.pop(uid, None)
         self.history.pop(uid, None)
         self.threads.pop(uid, None)
         self.waiting.pop(uid, None)
@@ -127,6 +141,10 @@ class Router:
     def inspect(self, uid, p, text, links, source=""):
         t = p.t
         found, issues, stop = warnings(text, links, t)
+        extra, confusion = inspect_domains(links, t)
+        issues.extend(extra)
+        case = scam(text)
+        stop = stop or confusion or bool(case)
         files = bool(found) and all(i.kind == "files" for i in found)
         if files and not stop:
             title = t("Хеш файла", "File fingerprint")
@@ -158,11 +176,25 @@ class Router:
                 "Сайт не открывался. Это не гарантия безопасности.",
                 "I didn’t open the site. A link can still be unsafe.",
             )
+        if confusion:
+            advice = t(
+                "Не входите через эту ссылку. Откройте сервис через приложение или сохранённую закладку.",
+                "Avoid signing in through this link. Open the service through its app or your own bookmark.",
+            )
+        if case:
+            advice = t(*case[1])
         lines = [f"<b>{title}</b>", advice]
         if source:
             lines.append(f"<i>{source}</i>")
         if issues:
-            lines.append("\n".join("• " + x for x in issues))
+            # Keep room for all three exact host names even with many signals.
+            evidence = []
+            for issue in issues:
+                if sum(map(len, evidence)) + len(issue) > 1400:
+                    evidence.append(t("Показана часть признаков.", "Showing a subset of signals."))
+                    break
+                evidence.append(issue)
+            lines.append("\n".join("• " + x for x in evidence))
         if p.mode == "learn" and not files:
             lines.append(
                 t(
@@ -176,11 +208,7 @@ class Router:
             items = found[:3]
             key = secrets.token_hex(5)
             self.pending[uid] = (key, items)
-            lines.append(
-                "\n".join(
-                    f"{i}. <code>{escape(item.value)}</code>" for i, item in enumerate(items, 1)
-                )
-            )
+            lines.append("\n".join(f"{i}. {describe(item, t)}" for i, item in enumerate(items, 1)))
             if len(found) > 3:
                 lines.append(t("Показаны первые три адреса.", "Showing the first three addresses."))
             if self.api.vt:
@@ -202,7 +230,14 @@ class Router:
                     )
             else:
                 lines.append(t("VirusTotal не настроен.", "VirusTotal is not configured."))
-        rows.append([button(t("Нужна помощь", "I already interacted"), "incident")])
+        if case:
+            label = {
+                "remote": t("Уже дал доступ", "I granted access"),
+                "payment": t("Уже заплатил", "I already paid"),
+                "login": t("Подтвердил вход", "I approved a login"),
+            }[case[0]]
+            rows.append([button(label, f"step:{case[0]}:0")])
+        rows.append([button(t("Что делать дальше?", "Recovery options"), "incident")])
         return panel("\n\n".join(lines), *rows, nav(t))
 
     async def ask(self, uid, p, prompt, preview, code=None, *, followup=False):
@@ -289,6 +324,8 @@ class Router:
                     ),
                     nav(t),
                 )
+            elif waiting == "radar" and not forwarded:
+                action, arg = "radar", text
             elif CVE.fullmatch(text) and not forwarded and waiting != "check":
                 action, arg = "cve", text.upper()
             else:
@@ -302,7 +339,7 @@ class Router:
                     action = "cve"
                 elif SECRET.search(text) or SENSITIVE.search(text):
                     action = "secret"
-                elif looks_like_request(text) and waiting != "ask" and "?" not in text:
+                elif (looks_like_request(text) or scam(text)) and waiting != "ask":
                     return self.inspect(uid, p, text, links)
                 else:
                     return await self.ask(uid, p, text, preview)
@@ -311,7 +348,13 @@ class Router:
         if action in ("home", "start", "menu"):
             if action == "start":
                 self.clear(uid)
-            return v.home(p)
+            return v.home(p, len(self.store.plan(uid)), len(self.store.mistakes(uid)))
+        if action == "checkup" or (callback and action.startswith("cu:")):
+            return self.checkup.handle(uid, p, action)
+        if action == "radar" or (
+            callback and (action == "search" or radar.ACTION.fullmatch(action))
+        ):
+            return await self.radar.handle(self, uid, p, action, arg)
         if action in ("settings", "language", "mode"):
             return v.settings(p)
         if re.fullmatch("mode:(simple|learn|pro)|lang:(en|ru)|set_lang_(en|ru)", action):
@@ -321,8 +364,8 @@ class Router:
         if action == "help":
             return panel(
                 t(
-                    "<b>RedBoot · Справка</b>\n\n/check — ссылки, скриншоты, QR, IP и хеши\n/incident — помощь после инцидента\n/watch — оповещения CISA\n/cve — карточка уязвимости\n/saved — избранные CVE\n/quiz — практика\n/news — свежие новости\n/digest — время и подписка\n/settings — язык и уровень\n/privacy — данные и удаление\n/clear — сброс памяти\n/author — проект\n\nЛюбой обычный вопрос отправляется Gemini.",
-                    "<b>RedBoot · Help</b>\n\n/check — links, screenshots, QR, IP and hashes\n/incident — recovery guides\n/watch — CISA alerts\n/cve — vulnerability report\n/saved — saved CVEs\n/quiz — practice\n/news — headlines\n/digest — schedule and subscribe\n/settings — language and level\n/privacy — data and deletion\n/clear — reset chat memory\n/author — project\n\nOrdinary questions go to Gemini.",
+                    "<b>RedBoot · Справка</b>\n\n/check — ссылки, скриншоты, QR, IP и хеши\n/incident — помощь после инцидента\n/checkup — личный план защиты\n/radar — поиск продуктов в CISA\n/watch — оповещения CISA\n/cve — карточка уязвимости\n/saved — избранные CVE\n/quiz — практика и разбор ошибок\n/news — свежие новости\n/digest — время и подписка\n/settings — язык и уровень\n/privacy — данные и удаление\n/clear — сброс памяти\n/author — проект\n\nЛюбой обычный вопрос отправляется Gemini.",
+                    "<b>RedBoot · Help</b>\n\n/check — links, screenshots, QR, IP and hashes\n/incident — recovery guides\n/checkup — personal action plan\n/radar — search the CISA catalog\n/watch — CISA alerts\n/cve — vulnerability report\n/saved — saved CVEs\n/quiz — practice and review\n/news — headlines\n/digest — schedule and subscribe\n/settings — language and level\n/privacy — data and deletion\n/clear — reset chat memory\n/author — project\n\nOrdinary questions go to Gemini.",
                 ),
                 nav(t),
             )
@@ -337,14 +380,20 @@ class Router:
             return v.privacy(t)
         if action == "clear":
             self.clear(uid)
-            return panel(t("Память диалога очищена.", "Conversation memory cleared."), nav(t))
+            return panel(
+                t(
+                    "Временные данные очищены. Сохранённые задачи остались в /checkup.",
+                    "Temporary data cleared. Saved tasks remain in /checkup.",
+                ),
+                nav(t),
+            )
         if action == "forget":
             key = secrets.token_hex(5)
             self.waiting[uid] = "delete:" + key
             return panel(
                 t(
-                    "Удалить настройки, подписку, избранное, прогресс и память диалога?",
-                    "Delete settings, subscription, saved CVEs, progress and chat memory?",
+                    "Удалить настройки, подписку, избранное, прогресс, план и память диалога?",
+                    "Delete settings, subscription, saved CVEs, progress, plan and chat memory?",
                 ),
                 [button(t("Да, удалить", "Yes, delete"), "delete:" + key)],
                 nav(t),
@@ -377,6 +426,17 @@ class Router:
                 ),
                 nav(t),
             )
+        if callback and action == "demo":
+            return self.inspect(
+                uid,
+                p,
+                "Urgent! Send your code",
+                [("example.org", "https://example.org.account.example.net/")],
+                t(
+                    "Учебный пример · адреса example.org и example.net",
+                    "Practice example · example.org and example.net",
+                ),
+            )
         if action == "check":
             if arg:
                 return self.inspect(uid, p, arg, extract(msg, arg))
@@ -386,6 +446,7 @@ class Router:
                     "<b>Пришлите ссылку, скриншот, QR, IP или хеш файла</b>\n\nПроверю на сервере бота без перехода по ссылкам и отправки снимка ИИ. Скройте личные данные. PNG или JPEG до 4 МБ.",
                     "<b>Send a link, screenshot, QR, IP or file hash</b>\n\nI check on the bot server without visiting links. Crop personal details first. PNG or JPEG up to 4 MB. Images stay out of AI chat.",
                 ),
+                [button(t("Разобрать пример", "Show me an example"), "demo")],
                 nav(t),
             )
         if callback and re.fullmatch(r"vt:[a-f0-9]{10}:[123]", action):
@@ -408,16 +469,31 @@ class Router:
             callback
             and (
                 action in {"stopwatch", "confirmstop"}
-                or action.startswith(("off:", "follow:", "kev:", "mine:"))
+                or action.startswith(("off:", "offprod:", "follow:", "kev:", "mine:"))
             )
         ):
             return await watch.handle(self, uid, p, action)
-        if action == "saved":
-            rows = [[button(code, "details:" + code)] for code in self.store.saved(uid)]
+        if action == "saved" or (callback and action == "rank"):
+            saved = self.store.saved(uid)
+            if action == "rank" and len(saved) >= 2:
+                chosen = saved[:5]
+                self.limit(uid, len(chosen))
+                return await v.compare(p, self.api, chosen)
+            rows = [[button(code, "details:" + code)] for code in saved]
             return panel(
                 t("<b>Избранные CVE</b>", "<b>Saved CVEs</b>")
                 if rows
                 else t("Пока нет сохранённых CVE.", "No saved CVEs yet."),
+                [
+                    button(
+                        t("Сравнить последние пять", "Compare latest five")
+                        if len(saved) > 5
+                        else t("Сравнить избранное", "Compare saved"),
+                        "rank",
+                    )
+                ]
+                if len(saved) >= 2
+                else [],
                 *rows,
                 [button(t("Поиск CVE", "Look up a CVE"), "cve")],
                 nav(t),
@@ -485,13 +561,19 @@ class Router:
             elif action != "digest":
                 self.store.subscribe(uid, action == "subscribe")
             return v.digest(self.store.profile(uid))
-        if action == "quiz":
-            return quiz(p)
+        if action in ("quiz", "review"):
+            return quiz(p, self.store.mistakes(uid), action == "review")
         if action == "restart" and callback:
-            self.store.change(uid, progress=0, correct=0)
+            self.store.restart(uid)
             return quiz(self.store.profile(uid))
-        if callback and re.fullmatch("answer:[0-9]+:[0-2]", action):
-            return grade(self.store, uid, p, *map(int, action.split(":")[1:]))
+        if callback and re.fullmatch("(answer|retry):[0-9]{1,3}:[0-2]", action):
+            return grade(
+                self.store,
+                uid,
+                p,
+                *map(int, action.split(":")[1:]),
+                review=action.startswith("retry:"),
+            )
         if action in ("stats", "testdigest") and uid != self.owner:
             return panel(t("Только для владельца.", "Owner only."), nav(t))
         if action == "stats":

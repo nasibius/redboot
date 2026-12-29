@@ -9,6 +9,8 @@ Run from the repository root with the normal dependencies. Use a separate proces
 .venv/bin/python -m ops.loadtest --users 1200 --rate 20 --strict
 .venv/bin/python -m ops.loadtest --scenario regular --users 1200 --rate 20 --strict
 .venv/bin/python -m ops.loadtest --scenario ai --users 100 --strict
+.venv/bin/python -m ops.loadtest --scenario personal --users 1200 --rate 20 --strict
+.venv/bin/python -m ops.loadtest --scenario personal --users 3000 --strict
 .venv/bin/python -m ops.loadtest --scenario alerts --users 10000
 .venv/bin/python -m ops.loadtest --scenario core --users 10000 --strict
 ```
@@ -17,6 +19,7 @@ The harness creates an empty SQLite database in a temporary directory. It uses a
 
 - **mixed** sends one message per unique new user. The ten equally common inputs cover menus, message checks, recovery, settings, practice, alerts, privacy, saved CVEs and help.
 - **regular** includes 20% AI questions with a one-second synthetic model delay and 20% public CVE lookups distributed across twenty IDs with 150 ms provider delay on cache misses. The remaining 60% are local. The CISA catalog is preloaded with an empty fixture.
+- **personal** tests the checkup, CISA product search, practice, review, alerts, home screen and domain checks. Two in ten requests search or open a simulated catalog containing 2,000 entries. Each user opens a single screen. Multi-step interactions are covered by the unit tests.
 - **ai** alternates local commands with AI questions. Compare ai_requests with ai_answers to distinguish generated responses from fallback menus.
 - **alerts** checks 10,000 subscriptions against a catalog with 300 previously seen entries. This measures scanning cost only. A send attempt fails the run.
 - **core** times sequential routing and synchronous profile creation only, skipping the transport. Its replies field counts completed routes.
@@ -50,3 +53,7 @@ A transient unit ran alongside the bot on its 1 GiB class VM with a private netw
 The original burst received 2,376 simulated 429 responses. The updated burst recorded zero missing or duplicate replies and zero 429 responses. Peak sampled task count fell from 2,872 to 35. The regular run returned all 240 synthetic model responses and 240 vulnerability reports. Its p95 excluding AI was 95 ms. A separate no-change scan of 10,000 subscriptions took 1.87 seconds.
 
 The sustained runs lasted one minute each. They do not measure long-term availability, concurrent image decoding or sustained provider capacity. For planning, 20 one-reply interactions per second leave some room for notifications, edits and multi-part answers under the shared pacing limit. A large synchronized burst will queue.
+
+## RedBoot 4.0 feature run
+
+The personal scenario used the same isolated VM limits and simulated Telegram transport. At 20 arrivals per second for one minute the bot delivered 1,200 of 1,200 replies with 61 ms p95 and 48.7 MiB peak RSS. The synchronized 3,000-user run delivered 3,000 replies including 600 catalog results in 114.02 seconds, with 108.34 s p95 and 50.7 MiB peak RSS. Neither run recorded a duplicate or a 429. No real user subscriptions or provider quotas were involved.

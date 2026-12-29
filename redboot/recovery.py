@@ -25,6 +25,24 @@ PATHS = {
             ),
         ],
     ),
+    "remote": (
+        ("Дал удалённый доступ", "Granted remote access"),
+        "https://consumer.ftc.gov/articles/how-spot-avoid-and-report-tech-support-scams",
+        [
+            (
+                "Завершите сеанс удалённого доступа. Если не получается, отключите устройство от сети. На рабочем устройстве сразу сообщите в ИТ-службу.",
+                "End the remote session. If you can’t, disconnect the device from the network. For a work device, contact IT immediately.",
+            ),
+            (
+                "С другого доверенного устройства свяжитесь с банком, если были видны финансовые данные. Смените затронутые пароли и завершите чужие сеансы.",
+                "From another trusted device, contact your bank if financial information was visible. Change affected passwords and revoke unfamiliar sessions.",
+            ),
+            (
+                "На личном устройстве удалите программу, установленную по просьбе незнакомца, и запустите обновлённое средство защиты. При сомнениях обратитесь к проверенному специалисту.",
+                "On a personal device, remove remote software installed at the stranger’s request. Run an updated security scan and get trusted technical help if unsure.",
+            ),
+        ],
+    ),
     "telegram": (
         ("Потерял доступ к Telegram", "Telegram account at risk"),
         TG,
@@ -131,6 +149,9 @@ def guide(p, action):
     return panel(
         f"<b>{t(*label)}</b>  ·  {progress}\n\n{content}",
         controls,
+        [button(t("Проверить защиту", "Run security checkup"), "checkup")]
+        if i == len(steps)
+        else [],
         [
             button(t("Другой случай", "Other situation"), "incident"),
             Button("Telegram ↗" if source == TG else "FTC ↗", url=source),

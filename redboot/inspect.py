@@ -198,31 +198,46 @@ def warnings(text, links, t):
             continue
         if "@" in urlsplit(raw if "://" in raw else "//" + raw).netloc:
             stop = True
-        for official in (
-            "telegram.org",
-            "t.me",
-            "google.com",
-            "microsoft.com",
-            "apple.com",
-            "paypal.com",
-            "github.com",
-            "icloud.com",
-        ):
-            if ("." + official + ".") in ("." + item.value) and not item.value.endswith(
-                "." + official
-            ):
-                stop = True
-                issues.append(
-                    t(
-                        "Знакомый адрес находится слева внутри другого домена",
-                        "A familiar name is embedded inside another domain",
-                    )
-                )
-        if re.search(r"(?i)\.(exe|apk|dmg|scr|msi|ps1|bat|cmd)(?:$|[?#])", raw):
-            issues.append(
-                t(
-                    "Ссылка ведёт на исполняемый файл",
-                    "The link appears to point to executable software",
-                )
-            )
     return found, list(dict.fromkeys(issues)), stop
+
+
+SCAMS = (
+    (
+        "remote",
+        re.compile(
+            r"(?i)(?:install|download|установ|скачай).{0,45}(?:anydesk|teamviewer|rustdesk)|(?:grant|give|allow|предостав|дай|разреш).{0,30}(?:remote access|удал[её]нн.{0,4} доступ)|(?:share your screen|включи.{0,6}демонстрацию экрана)"
+        ),
+        (
+            "Не давайте удалённый доступ по неожиданной просьбе. Свяжитесь с поддержкой через приложение.",
+            "Decline unexpected remote access. Contact support through the official app.",
+        ),
+    ),
+    (
+        "payment",
+        re.compile(
+            r"(?i)(?:transfer|move|send|перевед|перечисл).{0,56}(?:safe account|secure account|безопасн.{0,3} сч[её]т|резервн.{0,3} сч[её]т)|(?:pay|buy|send|оплат|купи|пришли).{0,38}(?:gift cards?|подарочн.{0,4} карт)|(?:parcel|package|посылк|delivery|доставк).{0,60}(?:redelivery fee|оплат|pay.{0,20}fee)"
+        ),
+        (
+            "Не переводите деньги. Уточните запрос в официальном приложении банка или службы доставки.",
+            "Pause the payment. Check the request in your bank or delivery service’s official app.",
+        ),
+    ),
+    (
+        "login",
+        re.compile(
+            r"(?i)(?:approve|accept|подтверд).{0,30}(?:login request|sign.in request|запрос на вход)|(?:scan|отсканиру).{0,18}qr.{0,32}(?:login|log in|sign in|вход|войти)"
+        ),
+        (
+            "Отклоните запрос, если вы сами не начинали вход. Проверьте активные сеансы.",
+            "Decline sign-ins you did not start. Review your active sessions.",
+        ),
+    ),
+)
+
+
+def scam(text):
+    text = normalized(text)
+    for key, pattern, advice in SCAMS:
+        if pattern.search(text):
+            return key, advice
+    return None

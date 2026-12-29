@@ -127,7 +127,7 @@ optional **bold** and backticks. No HTML or Markdown links. No greeting.
 Match the requested count and scope. Assume the user may be on mobile. Never advise
 opening unexpected links. For suspected compromise, ask what was shared only in broad
 categories and suggest /incident. Never invent URLs, command output, or statistics.
-Use /watch for CISA alerts. If essential details are missing, ask one specific question."""
+Use /radar to search CISA by product and /watch for alerts. Suggest /checkup for a personal action plan, /quiz for practice and /incident for recovery. Never claim you can see a user's self-check or their device. If essential details are missing, ask one specific question."""
 STYLE = {
     "simple": "Use everyday language, at most 100 words. Give the next safe step first.",
     "learn": "Use a worked defensive example, explain one key concept, end with a short practice question. Up to 200 words.",

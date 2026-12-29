@@ -41,6 +41,12 @@ class Store:
                 user_id INTEGER NOT NULL, topic TEXT NOT NULL, seen TEXT NOT NULL,
                 PRIMARY KEY(user_id, topic)
             );
+            CREATE TABLE IF NOT EXISTS plans(
+                user_id INTEGER PRIMARY KEY, tasks TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS mistakes(
+                user_id INTEGER NOT NULL, question INTEGER NOT NULL, PRIMARY KEY(user_id,question)
+            );
             CREATE TABLE IF NOT EXISTS saved(
                 user_id INTEGER, cve TEXT, PRIMARY KEY(user_id,cve)
             );
@@ -176,7 +182,46 @@ class Store:
                         (json.dumps(sorted(seen | new)), uid, topic, json.dumps(sorted(seen))),
                     )
 
+    def plan(self, uid):
+        row = self.db.execute("SELECT tasks FROM plans WHERE user_id=?", (uid,)).fetchone()
+        return tuple(json.loads(row[0])) if row else ()
+
+    def set_plan(self, uid, tasks):
+        with self.db:
+            if tasks:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO plans VALUES(?,?)", (uid, json.dumps(tasks))
+                )
+            else:
+                self.db.execute("DELETE FROM plans WHERE user_id=?", (uid,))
+
+    def mistakes(self, uid):
+        return [
+            row[0]
+            for row in self.db.execute(
+                "SELECT question FROM mistakes WHERE user_id=? ORDER BY rowid", (uid,)
+            )
+        ]
+
+    def score(self, uid, index, ok):
+        with self.db:
+            updated = self.db.execute(
+                "UPDATE profiles SET progress=progress+1,correct=correct+? WHERE user_id=? AND progress=?",
+                (int(ok), uid, index),
+            )
+            if updated.rowcount and not ok:
+                self.db.execute("INSERT OR IGNORE INTO mistakes VALUES(?,?)", (uid, index))
+
+    def mastered(self, uid, index):
+        with self.db:
+            self.db.execute("DELETE FROM mistakes WHERE user_id=? AND question=?", (uid, index))
+
+    def restart(self, uid):
+        with self.db:
+            self.db.execute("UPDATE profiles SET progress=0,correct=0 WHERE user_id=?", (uid,))
+            self.db.execute("DELETE FROM mistakes WHERE user_id=?", (uid,))
+
     def forget(self, uid):
         with self.db:
-            for table in ("subscribers", "saved", "watches", "profiles"):
+            for table in ("subscribers", "saved", "watches", "plans", "mistakes", "profiles"):
                 self.db.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
