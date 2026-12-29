@@ -1,6 +1,7 @@
 import re
 import secrets
 from html import escape
+from pathlib import Path
 
 from cachetools import TTLCache
 from telegram import MessageEntity
@@ -10,6 +11,16 @@ from .inspect import CVE, SECRET, WEB, analyse, target
 from .practice import grade, quiz
 from .services import Limited
 from .views import button, nav, panel
+
+
+def version_title():
+    title = "<b>RedBoot 2.0</b>"
+    revision = Path(__file__).resolve().parent.parent / "REVISION"
+    if revision.is_file():
+        sha = revision.read_text().strip()
+        if re.fullmatch("[0-9a-f]{40}", sha):
+            title += f' · <a href="https://github.com/nasibius/redboot/commit/{sha}">{sha[:7]}</a>'
+    return title
 
 
 def extract(message, text):
@@ -209,7 +220,7 @@ class Router:
                 nav(t),
             )
         if action == "version":
-            return panel("<b>RedBoot 2.0</b>", nav(t))
+            return panel(version_title(), nav(t))
         if action == "author":
             return panel(
                 '<b>RedBoot</b>  ·  <a href="https://github.com/nasibius/redboot">nasibius ↗</a>',

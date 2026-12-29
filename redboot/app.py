@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import socket
 from contextlib import suppress
 from datetime import datetime, timezone
 
@@ -185,6 +186,20 @@ async def log_error(update, context):
     LOG.error("Update failed (%s)", type(context.error).__name__)
 
 
+async def ready(context):
+    """The job queue starts after Telegram polling has been initialized."""
+    app = context.application
+    if not (app.running and app.updater.running):
+        return
+    address = os.getenv("NOTIFY_SOCKET")
+    if address:
+        if address.startswith("@"):
+            address = "\0" + address[1:]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.sendto(b"READY=1", address)
+    LOG.warning("RedBoot ready")
+
+
 def build(token, router):
     interface = Interface(router)
 
@@ -199,7 +214,7 @@ def build(token, router):
                     [BotCommand(row[0], row[index]) for row in COMMANDS],
                     language_code=language,
                 )
-        LOG.warning("RedBoot ready")
+        app.job_queue.run_once(ready, 1, job_kwargs={"misfire_grace_time": None})
 
     async def stop(app):
         if server := app.bot_data.get("health_server"):
