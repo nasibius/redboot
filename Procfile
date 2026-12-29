@@ -1,1 +1,1 @@
-worker: python3 bot_ai.py
+worker: python -m redboot

@@ -1,0 +1,248 @@
+"""Telegram transport and daily delivery. Run a single polling worker per token."""
+
+import asyncio
+import hashlib
+import logging
+import os
+from contextlib import suppress
+from datetime import datetime, timezone
+
+from dotenv import load_dotenv
+from telegram import BotCommand, LinkPreviewOptions
+from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    Defaults,
+    MessageHandler,
+    filters,
+)
+
+from . import views
+from .router import Router
+from .services import Limited, Missing, Services, Unavailable
+from .storage import Store
+
+LOG = logging.getLogger("redboot")
+COMMANDS = [
+    ("start", "Меню", "Menu"),
+    ("check", "Проверить ссылку или сообщение", "Check a link or message"),
+    ("cve", "Разобрать уязвимость", "Vulnerability lookup"),
+    ("saved", "Избранные CVE", "Saved CVEs"),
+    ("quiz", "Практика", "Practice"),
+    ("news", "Новости", "News"),
+    ("digest", "Настроить рассылку", "Daily briefing"),
+    ("settings", "Режим и язык", "Mode and language"),
+    ("clear", "Очистить память", "Clear memory"),
+    ("privacy", "Мои данные", "My data"),
+    ("help", "Все команды", "Help"),
+]
+
+
+async def deliver(router, bot, now):
+    day = now.date().isoformat()
+    due = router.store.due(now.hour, day)
+    if not due:
+        return
+    try:
+        items = await router.api.news()
+    except Unavailable:
+        return
+    signature = hashlib.sha256("\n".join(row[3] for row in items).encode()).hexdigest()
+    for uid, last in due:
+        if last == signature:
+            continue
+        if not router.store.subscribed(uid):
+            continue
+        p = router.store.profile(uid)
+        if p.hour != now.hour:
+            continue
+        text, markup = views.news(p, items)
+        try:
+            await bot.send_message(uid, text, parse_mode="HTML", reply_markup=markup)
+        except Forbidden:
+            router.store.subscribe(uid, False)
+        except RetryAfter:
+            break
+        except TelegramError:
+            continue
+        else:
+            router.store.change(uid, last_news=signature, last_day=day)
+        await asyncio.sleep(0.1)
+
+
+class Interface:
+    def __init__(self, router):
+        self.router = router
+        self.locks = [asyncio.Lock() for _ in range(256)]
+
+    async def handle(self, update, context):
+        chat = update.effective_chat
+        user = update.effective_user
+        msg = update.effective_message
+        query = update.callback_query
+        if not chat or not user or chat.type != "private" or chat.id != user.id or not msg:
+            return
+        if query:
+            with suppress(TelegramError):
+                await query.answer()
+        uid = user.id
+        async with self.locks[uid % len(self.locks)]:
+            profile = self.router.store.profile(uid)
+            t = profile.t
+            draft_enabled = True
+
+            async def preview(text):
+                nonlocal draft_enabled
+                if draft_enabled:
+                    try:
+                        await context.bot.send_message_draft(
+                            uid, msg.message_id or 1, text, read_timeout=3
+                        )
+                    except TelegramError:
+                        draft_enabled = False
+
+            with suppress(TelegramError):
+                if not query or query.data.startswith(("vt:", "explain:", "details:", "news")):
+                    await context.bot.send_chat_action(uid, "typing")
+            try:
+                text, markup = await self.router.route(
+                    uid, profile, msg, query.data if query else None, preview
+                )
+            except Missing:
+                text, markup = views.panel(
+                    t(
+                        "Отчёт не найден. Проверьте адрес или номер.",
+                        "Report not found. Check your input.",
+                    ),
+                    views.nav(t),
+                )
+            except Limited:
+                text, markup = views.panel(
+                    t(
+                        "Лимит запросов. Повторите чуть позже.",
+                        "Rate limit reached. Try again later.",
+                    ),
+                    views.nav(t),
+                )
+            except Unavailable:
+                text, markup = views.panel(
+                    t(
+                        "Сервис сейчас недоступен. Попробуйте позже или выберите другой инструмент.",
+                        "Service unavailable. Please retry later or use another tool.",
+                    ),
+                    views.nav(t),
+                )
+            except Exception as exc:
+                LOG.error("Handler failed (%s)", type(exc).__name__)
+                text, markup = views.panel(
+                    t(
+                        "Не удалось обработать запрос. Попробуйте /start.",
+                        "Request failed. Try /start.",
+                    ),
+                    views.nav(t),
+                )
+            if markup is None:
+                parts = list(views.chunks(text))
+                for i, part in enumerate(parts):
+                    keys = views.panel("", views.nav(t))[1] if i == len(parts) - 1 else None
+                    await context.bot.send_message(
+                        uid, views.rich(part), parse_mode="HTML", reply_markup=keys
+                    )
+                return
+            if query and not query.data.startswith("vt:"):
+                try:
+                    await query.edit_message_text(text, parse_mode="HTML", reply_markup=markup)
+                    return
+                except BadRequest as exc:
+                    if "not modified" in str(exc).lower():
+                        return
+            await context.bot.send_message(uid, text, parse_mode="HTML", reply_markup=markup)
+
+
+async def health(reader, writer):
+    """Optional liveness probe for a web-service host. No bot data is exposed."""
+    try:
+        async with asyncio.timeout(3):
+            request = (await reader.readuntil(b"\r\n\r\n")).split(b"\r\n", 1)[0].split()
+            ok = (
+                len(request) == 3
+                and request[0] in (b"GET", b"HEAD")
+                and request[1] in (b"/", b"/healthz")
+            )
+            status = b"200 OK" if ok else b"404 Not Found"
+            writer.write(
+                b"HTTP/1.1 " + status + b"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            )
+            await writer.drain()
+    except (TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError):
+        pass
+    finally:
+        writer.close()
+
+
+async def log_error(update, context):
+    LOG.error("Update failed (%s)", type(context.error).__name__)
+
+
+def build(token, router):
+    interface = Interface(router)
+
+    async def start(app):
+        if os.getenv("PORT"):
+            app.bot_data["health_server"] = await asyncio.start_server(
+                health, host="0.0.0.0", port=int(os.environ["PORT"]), limit=4096
+            )
+        for language, index in [("", 2), ("ru", 1)]:
+            with suppress(TelegramError):
+                await app.bot.set_my_commands(
+                    [BotCommand(row[0], row[index]) for row in COMMANDS],
+                    language_code=language,
+                )
+        LOG.warning("RedBoot ready")
+
+    async def stop(app):
+        if server := app.bot_data.get("health_server"):
+            server.close()
+            await server.wait_closed()
+        await router.api.http.aclose()
+        router.store.db.close()
+
+    async def scheduled(context):
+        await deliver(router, context.bot, datetime.now(timezone.utc))
+
+    app = (
+        Application.builder()
+        .token(token)
+        .concurrent_updates(16)
+        .defaults(Defaults(link_preview_options=LinkPreviewOptions(is_disabled=True)))
+        .post_init(start)
+        .post_shutdown(stop)
+        .build()
+    )
+    app.add_handler(CallbackQueryHandler(interface.handle))
+    app.add_handler(
+        MessageHandler(filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE, interface.handle)
+    )
+    app.add_error_handler(log_error)
+    app.job_queue.run_repeating(scheduled, interval=300, first=15, job_kwargs={"max_instances": 1})
+    return app
+
+
+def main():
+    load_dotenv(".env")
+    token = os.getenv("TELEGRAM_TOKEN")
+    if not token:
+        raise SystemExit("Set TELEGRAM_TOKEN in .env")
+    # Third-party exceptions may contain Bot API paths. Never print them.
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s %(message)s")
+    for name in ("telegram", "httpx", "httpcore", "apscheduler"):
+        logging.getLogger(name).disabled = True
+        logging.getLogger(name).propagate = False
+        logging.getLogger(name).addHandler(logging.NullHandler())
+    try:
+        store = Store(os.getenv("DB_PATH") or "subscribers.db")
+        app = build(token, Router(store, Services(), int(os.getenv("OWNER_ID") or 0)))
+        app.run_polling(allowed_updates=["message", "callback_query"], drop_pending_updates=False)
+    except Exception as exc:
+        raise SystemExit(f"RedBoot startup failed ({type(exc).__name__})") from None

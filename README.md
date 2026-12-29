@@ -1,74 +1,69 @@
-# RedBoot: The AI Cybersecurity Assistant for Telegram
+<div align="center">
+  <img src="logo.jpg" width="112" alt="RedBoot wolf">
+  <h1>RedBoot</h1>
+  <p>A Telegram security assistant for suspicious messages, vulnerability triage and everyday practice.</p>
+  <p><a href="https://t.me/redboot7_bot">Open RedBoot in Telegram</a> · English by default · Русский в настройках</p>
+</div>
 
+## Try it in a private chat
 
-![Logo](logo.jpg)
+| Send | What happens |
+| --- | --- |
+| A forwarded message or a link | Local checks flag mismatched destinations, urgency, requests for codes, shortened links and other warning signs. The bot never visits the supplied URL. |
+| <code>/check example.com</code> | Review the exact domain, public IP or file hash before requesting its VirusTotal report. No files are uploaded. |
+| <code>CVE-2021-44228</code> | See a sourced CVE record, severity, exploitation signals when available and an optional AI explanation. Save up to ten CVEs with <code>/saved</code>. |
+| “How can I check my active Telegram sessions?” | Ask Gemini a follow-up, change the response style in <code>/settings</code> or reset context with <code>/clear</code>. |
+| <code>/quiz</code> | Work through six scenarios and get feedback on each answer. Progress survives restarts. |
+| <code>/news</code> | Read five recent headlines from The Hacker News and BleepingComputer. Use <code>/digest</code> to choose a delivery time in UTC. |
 
+Choose **Brief** for immediate next steps, **Learn** for examples and practice, or **Pro** for technical context and verification. Change language in **Settings** or with /language. News headlines and source excerpts retain their original language.
 
-RedBoot is an advanced chatbot running on Telegram that provides answers to questions about cybersecurity. It uses Google's Gemini AI large language model to provide information about vulnerabilities, protective measures, and security tools.
+## What the checks mean
 
-Link - https://t.me/redboot7_bot
+Local checks use heuristics. A quiet report cannot establish that a link is safe. [VirusTotal](https://docs.virustotal.com/reference/domain-info) may share queried indicators publicly. Only submit public indicators. RedBoot strips URL credentials, paths, parameters and fragments before asking you to confirm a host lookup.
 
-## 🚀 Key Features
+The primary source is [NVD](https://nvd.nist.gov/), with [CVE.org](https://www.cve.org/) as a fallback. CVSS measures severity. [FIRST EPSS](https://www.first.org/epss/) estimates exploitation probability over the next 30 days. The [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) flag appears when NVD provides a catalog date. Missing fields are omitted. Confirm applicability with your software vendor before acting.
 
-- **Contextual Conversations:** The bot continues to maintain the last few messages in your chat which means answers will both be more accurate and relevant. 
-- **Streaming Replies:** The way the reply is constructed is so that it appears, as if it is being tepidly typed, all together to give the user a smoother experience.
-- **Wide-Reaching Knowledge:** It covers a wide range of topics, including XSS, SQL injection, network security, cryptography, and a multitude more.
-- **AI Persona:** The bot takes on the persona of a knowledgeable cybersecurity expert at the developer's command.
-- **Session Management:** It has a `/clear` command to wipe the conversation memory.
-- **Domain/IP Reputation Check (`/check`):** Instantly check for the reputation of any domain or IP address against VirusTotal's malware reputation, as reported by security vendors.
-- **Daily News Digest (`/subscribe`):** Subscribe, for free, to receive a daily digest of the most recent events in the security world, parsed from the RSS feed of The Hacker News.
-- **Multilingual:** This bot supports English and Russian languages, and supports switching between them at any time using `/language`.
-- **Admin Commands for Owner Only:** The bot has privileged commands, such as `/stats` to look at the subscriber information, and `/testdigest` to trigger the news digest as the original user for testing.
+## Run your own instance
 
-## 🛠️ Tech Stack
+Use Python 3.11 or newer. Create a bot via [BotFather](https://t.me/BotFather). Use a separate token for development.
 
-- **Programming Language:** Python
-- **Telegram Library:** `python-telegram-bot`
-- **AI Model:** Google Gemini 1.5 Flash
-- **External APIs:** VirusTotal API, CIRCL.LU CVE Search
-- **Scheduling:** APScheduler for daily tasks
-- **Data Parsing:** BeautifulSoup, Feedparser
-- **Database:** SQLite for subscriber management
-- **Deployment:** Oracle Cloud
+```sh
+git clone https://github.com/nasibius/redboot.git
+cd redboot
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+cp -n .env.example .env
+# Set TELEGRAM_TOKEN and any optional keys in .env
+.venv/bin/python -m redboot
+```
 
-## Spotlight Feature: Hybrid CVE Analysis
+| Variable | Purpose |
+| --- | --- |
+| TELEGRAM_TOKEN | Required Telegram bot credential |
+| GEMINI_API_KEY | Enables chat and on-demand explanations |
+| GEMINI_MODEL | Defaults to gemini-flash-lite-latest |
+| VIRUSTOTAL_API_KEY | Enables reputation lookups for public domains, IPs, MD5, SHA-1 and SHA-256 |
+| NVD_API_KEY | Optional NVD key |
+| OWNER_ID | Optional numeric Telegram user ID for /stats and /testdigest. The preview goes only to the owner. |
+| DB_PATH | SQLite file, defaults to subscribers.db |
+| PORT | Optional HTTP liveness probe at /healthz for web-service hosts |
 
-The `/cve` command is RedBoot's core utility and works quickly because RedBoot retrieves data in two distinct steps.
+Run **one polling process per token**. The worker command is `python -m redboot`. Existing `python bot_ai.py` deployments also work. Stop any old instance before starting a replacement. A Telegram 409 usually indicates another poller or a webhook. Use /version to verify the running release.
 
-1.  **Primary API Call:** The bot first communicates with the fast API located at `cve.circl.lu`, fetching structured JSON data. The bot will also return quickly on any of the described known vulnerabilities.
+For Render, use an always-on worker and keep DB_PATH on a [persistent disk](https://render.com/docs/disks), e.g. /var/data/subscribers.db with a disk mounted at /var/data. An ephemeral filesystem loses changes on redeploy. To upgrade, back up the old SQLite file while the worker is stopped, place it at DB_PATH and start the worker. The existing subscribers table is imported in place. The default delivery hour is 07:00 UTC. The scheduler checks every five minutes within the selected hour and skips identical editions.
 
-2.  **Web Scraping Fallback:** If the first API does not return a complete description or a current CVSS v3 score, the bot will set up and launch a web scraper. The bot will grab the official NIST National Vulnerability Database page, it will parse the HTML with BeautifulSoup, and then intelligently grab the missing data, with v2 and v3 scores as well as the tried and tested summary for the common vulnerabilities in the original NIST data format.
+## Privacy and limits
 
-And, finally, the technical summary is sent off to the Gemini AI to produce an accurate, concise explanation of what the vulnerability does and what risks it may have. This gives you the fastest overall response and the best information that is accurate and complete.
+- Ordinary questions and up to five recent exchanges go to Gemini. Forwarded messages and /check input stay out of the AI chat. Avoid sending secrets, including in links. The secret filter is best effort.
+- SQLite stores user IDs, settings, saved CVEs, practice results and delivery state. /privacy offers profile deletion. /clear resets in-memory conversation and pending checks. Telegram's own chat history and external provider records are separate.
+- Chat context expires after 30 minutes of inactivity. Confirmation buttons expire in 10 minutes. Public reports are cached for 15 minutes. Chat and lookup requests share a limit of eight per minute per user.
+- Keep .env, logs, backups and databases outside version control. Never rely on removing a file from the current tree to erase earlier revisions.
 
-## CHALLENGES & SOLUTIONS
+## Test without credentials
 
-During the course of development, I encountered a few issues that were crucial towards the development of the completion of the project.
+```sh
+.venv/bin/python -m unittest discover -v
+```
 
-1.  **AI Formatting was problematic:** The bot would return plaintext in very strange formats not supported by Telegram itself, which would crash the bot or cause the bot to have janky text content. So I created a two-step processing pipeline using the code language Python. The first step is a "translator" module, which identifies any Markdown syntax ( i.e. (**bold** and `` `code` `` ) ) and translates it to full HTML (i.e. <b>bold</b> and <code>code</code>). The second step is a "sanitizer" module that sanitizes the HTML by only allowing Telegram tags and sanitizing special characters. This allowed me to assure that the ultimate output connectivity formatting was 100% reliable regardless of the AI's inconsistent rendering.
-
-2.  **API Rate limits & Errors:** When I saw the bot crash because it had consumed the free-tier's rate limits on the Gemini API, my heart sank. I'd thought that I had improved my exception handler block (`try...except`) sufficiently to catch these behaviours.  I was able to still add exception handling but for the specific API errors to avoid failing at all. Now, when the bot gets rate limited, it can inform the user of the temporary problems (i.e., hitting a rate limit), and just carry on running.
-
-## ⚙️ How to Run
-
-1.  Clone the repository:
-    ```bash
-    git clone [https://github.com/nasibius/redboot](https://github.com/nasibius/redboot)
-    cd redboot
-    ```
-2.  Install dependencies:
-    ```bash
-    pip install -r requirements.txt
-    ```
-3.  Set up your environment variables. You will need:
-    - `TELEGRAM_TOKEN`
-    - `GEMINI_API_KEY`
-    - `VIRUSTOTAL_API_KEY`
-    - `OWNER_ID` (your personal Telegram User ID)
-4.  Run the script:
-    ```bash
-    python3 bot_ai.py
-    ```
-
-## Additional Info
-Please note that the comments in the file are mostly in Russian. Additionally, this project is under active development, so more and more features will be added in the near future!
+The suite uses synthetic Telegram messages, mocked HTTP providers and temporary databases. It never sends a broadcast.
