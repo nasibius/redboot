@@ -5,8 +5,10 @@ import hashlib
 import logging
 import os
 import socket
+import time
 from contextlib import suppress
 from datetime import datetime, timezone
+from weakref import WeakValueDictionary
 
 from dotenv import load_dotenv
 from telegram import BotCommand, LinkPreviewOptions
@@ -19,7 +21,7 @@ from telegram.ext import (
     filters,
 )
 
-from . import views
+from . import views, watch
 from .router import Router
 from .services import Limited, Missing, Services, Unavailable
 from .storage import Store
@@ -28,7 +30,9 @@ LOG = logging.getLogger("redboot")
 COMMANDS = [
     ("start", "Меню", "Menu"),
     ("check", "Проверить ссылку или сообщение", "Check a link or message"),
-    ("cve", "Разобрать уязвимость", "Vulnerability lookup"),
+    ("incident", "План действий после инцидента", "Recovery guides"),
+    ("watch", "Следить за новыми угрозами", "CISA exploitation alerts"),
+    ("cve", "Сравнить до пяти CVE", "Compare up to five CVEs"),
     ("saved", "Избранные CVE", "Saved CVEs"),
     ("quiz", "Практика", "Practice"),
     ("news", "Новости", "News"),
@@ -37,6 +41,7 @@ COMMANDS = [
     ("clear", "Очистить память", "Clear memory"),
     ("privacy", "Мои данные", "My data"),
     ("help", "Все команды", "Help"),
+    ("version", "Версия", "Running release"),
 ]
 
 
@@ -75,7 +80,7 @@ async def deliver(router, bot, now):
 class Interface:
     def __init__(self, router):
         self.router = router
-        self.locks = [asyncio.Lock() for _ in range(256)]
+        self.locks = WeakValueDictionary()
 
     async def handle(self, update, context):
         chat = update.effective_chat
@@ -88,7 +93,9 @@ class Interface:
             with suppress(TelegramError):
                 await query.answer()
         uid = user.id
-        async with self.locks[uid % len(self.locks)]:
+        async with self.locks.setdefault(uid, asyncio.Lock()):
+            started = time.monotonic()
+            outcome = "ok"
             profile = self.router.store.profile(uid)
             t = profile.t
             draft_enabled = True
@@ -111,6 +118,7 @@ class Interface:
                     uid, profile, msg, query.data if query else None, preview
                 )
             except Missing:
+                outcome = "missing"
                 text, markup = views.panel(
                     t(
                         "Отчёт не найден. Проверьте адрес или номер.",
@@ -119,6 +127,7 @@ class Interface:
                     views.nav(t),
                 )
             except Limited:
+                outcome = "limited"
                 text, markup = views.panel(
                     t(
                         "Лимит запросов. Повторите чуть позже.",
@@ -127,6 +136,7 @@ class Interface:
                     views.nav(t),
                 )
             except Unavailable:
+                outcome = "error"
                 text, markup = views.panel(
                     t(
                         "Сервис сейчас недоступен. Попробуйте позже или выберите другой инструмент.",
@@ -135,6 +145,7 @@ class Interface:
                     views.nav(t),
                 )
             except Exception as exc:
+                outcome = "error"
                 LOG.error("Handler failed (%s)", type(exc).__name__)
                 text, markup = views.panel(
                     t(
@@ -143,15 +154,28 @@ class Interface:
                     ),
                     views.nav(t),
                 )
+            if isinstance(self.router.api, Services):
+                self.router.api.observe(started, outcome)
             if markup is None:
                 parts = list(views.chunks(text))
                 for i, part in enumerate(parts):
-                    keys = views.panel("", views.nav(t))[1] if i == len(parts) - 1 else None
+                    keys = None
+                    if i == len(parts) - 1:
+                        key, code = self.router.threads[uid]
+                        keys = views.panel(
+                            "",
+                            [
+                                views.button(t("Проще", "Simplify"), f"expand:{key}:plain"),
+                                views.button(t("План действий", "Checklist"), f"expand:{key}:plan"),
+                            ],
+                            [views.button(code, "details:" + code)] if code else [],
+                            views.nav(t),
+                        )[1]
                     await context.bot.send_message(
                         uid, views.rich(part), parse_mode="HTML", reply_markup=keys
                     )
                 return
-            if query and not query.data.startswith("vt:"):
+            if query and not query.data.startswith(("vt:", "explain:", "expand:")):
                 try:
                     await query.edit_message_text(text, parse_mode="HTML", reply_markup=markup)
                     return
@@ -223,6 +247,9 @@ def build(token, router):
         await router.api.http.aclose()
         router.store.db.close()
 
+    async def alerts(context):
+        await watch.deliver_alerts(router, context.bot)
+
     async def scheduled(context):
         await deliver(router, context.bot, datetime.now(timezone.utc))
 
@@ -241,6 +268,7 @@ def build(token, router):
     )
     app.add_error_handler(log_error)
     app.job_queue.run_repeating(scheduled, interval=300, first=15, job_kwargs={"max_instances": 1})
+    app.job_queue.run_repeating(alerts, interval=3600, first=90, job_kwargs={"max_instances": 1})
     return app
 
 

@@ -1,5 +1,6 @@
 """Private-chat preferences. The legacy subscribers table stays usable in place."""
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,10 @@ class Store:
                 last_day TEXT, last_news TEXT
             );
             INSERT OR IGNORE INTO profiles(user_id,lang) SELECT user_id,'en' FROM subscribers;
+            CREATE TABLE IF NOT EXISTS watches(
+                user_id INTEGER NOT NULL, topic TEXT NOT NULL, seen TEXT NOT NULL,
+                PRIMARY KEY(user_id, topic)
+            );
             CREATE TABLE IF NOT EXISTS saved(
                 user_id INTEGER, cve TEXT, PRIMARY KEY(user_id,cve)
             );
@@ -113,7 +118,42 @@ class Store:
             )
         return True
 
+    def watches(self, uid):
+        return {
+            topic: set(json.loads(seen))
+            for topic, seen in self.db.execute(
+                "SELECT topic,seen FROM watches WHERE user_id=?", (uid,)
+            )
+        }
+
+    def watch_users(self):
+        return [row[0] for row in self.db.execute("SELECT DISTINCT user_id FROM watches")]
+
+    def follow(self, uid, topic, seen):
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO watches VALUES(?,?,?)",
+                (uid, topic, json.dumps(sorted(seen))),
+            )
+
+    def unwatch(self, uid, topic=None):
+        with self.db:
+            self.db.execute(
+                "DELETE FROM watches WHERE user_id=? AND (? IS NULL OR topic=?)",
+                (uid, topic, topic),
+            )
+
+    def mark_alerts(self, uid, topics, codes, by_topic):
+        with self.db:
+            for topic, seen in topics.items():
+                new = codes & by_topic[topic]
+                if new:
+                    self.db.execute(
+                        "UPDATE watches SET seen=? WHERE user_id=? AND topic=? AND seen=?",
+                        (json.dumps(sorted(seen | new)), uid, topic, json.dumps(sorted(seen))),
+                    )
+
     def forget(self, uid):
         with self.db:
-            for table in ("subscribers", "saved", "profiles"):
+            for table in ("subscribers", "saved", "watches", "profiles"):
                 self.db.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))

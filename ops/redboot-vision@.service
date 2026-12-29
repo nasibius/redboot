@@ -1,0 +1,23 @@
+[Unit]
+Description=Private RedBoot image analysis
+
+[Service]
+DynamicUser=yes
+ExecStart=/opt/redboot/current/.venv/bin/python -I /opt/redboot/current/redboot/vision_worker.py
+StandardInput=socket
+StandardOutput=inherit
+StandardError=null
+Environment=OMP_THREAD_LIMIT=1
+RuntimeMaxSec=12s
+MemoryMax=240M
+TasksMax=8
+LimitCORE=0
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=/etc/redboot /var/lib/redboot /var/lib/redboot-deploy
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=yes
+CapabilityBoundingSet=

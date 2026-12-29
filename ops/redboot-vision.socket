@@ -1,0 +1,12 @@
+[Unit]
+Description=RedBoot screenshot reader
+
+[Socket]
+ListenStream=/run/redboot-vision.sock
+SocketUser=redboot
+SocketMode=0600
+Accept=yes
+MaxConnections=2
+
+[Install]
+WantedBy=sockets.target

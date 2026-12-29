@@ -7,14 +7,26 @@ from cachetools import TTLCache
 from telegram import MessageEntity
 
 from . import views as v
-from .inspect import CVE, SECRET, WEB, analyse, target
+from . import watch
+from .inspect import (
+    CVE,
+    SECRET,
+    SENSITIVE,
+    addresses,
+    looks_like_request,
+    normalized,
+    target,
+    warnings,
+)
 from .practice import grade, quiz
-from .services import Limited
+from .recovery import guide
+from .services import Limited, Unavailable
 from .views import button, nav, panel
+from .vision import Scanner, Unreadable
 
 
 def version_title():
-    title = "<b>RedBoot 2.0</b>"
+    title = "<b>RedBoot 3.0</b>"
     revision = Path(__file__).resolve().parent.parent / "REVISION"
     if revision.is_file():
         sha = revision.read_text().strip()
@@ -32,19 +44,18 @@ def extract(message, text):
                 if message.text
                 else message.parse_caption_entity(entity)
             )
-            links.append((label, entity.url))
+            links.append((label, entity.url or ""))
         elif entity.type == MessageEntity.URL:
             raw = (
                 message.parse_entity(entity)
                 if message.text
                 else message.parse_caption_entity(entity)
             )
-            links.append(("", raw))
+            links.append(("", normalized(raw)))
     if not links:
-        links = [("", m[0].rstrip(".,;!?)")) for m in WEB.finditer(text)]
-    if not links and (
-        target(text) or re.fullmatch(r"(?:[^\s]+\.[^\s]+|[0-9a-fA-F:]+:[0-9a-fA-F:]+)", text)
-    ):
+        raw = normalized(text)
+        links = [("", raw)] if target(raw) else [("", url) for url in addresses(text)]
+    if not links and (re.fullmatch(r"(?:[^\s]+\.[^\s]+|[0-9a-fA-F:]+:[0-9a-fA-F:]+)", text)):
         links = [("", text)]
     return links
 
@@ -56,49 +67,101 @@ class Router:
         self.pending = TTLCache(3000, ttl=600)
         self.waiting = TTLCache(3000, ttl=600)
         self.budget = TTLCache(10000, ttl=60)
+        self.scanner = Scanner()
+        self.threads = TTLCache(2000, ttl=1800)
 
     def clear(self, uid):
         self.history.pop(uid, None)
+        self.threads.pop(uid, None)
         self.waiting.pop(uid, None)
         self.pending.pop(uid, None)
 
-    def limit(self, uid):
+    def limit(self, uid, cost=1):
         used = self.budget.setdefault(uid, [])
-        if len(used) >= 8:
+        if len(used) + cost > 8:
             raise Limited
-        used.append(None)
+        used.extend([None] * cost)
 
-    def inspect(self, uid, p, text, links):
+    async def image(self, uid, p, msg):
         t = p.t
-        found, issues = analyse(text, links, t)
-        lines = [
-            t("⚠️ <b>Есть повод насторожиться</b>", "⚠️ <b>Warning signs</b>")
-            if issues
-            else t(
-                "🔍 <b>Явных признаков не найдено</b>",
-                "🔍 <b>No obvious warning signs</b>",
-            )
-        ]
-        if issues:
-            lines.extend("• " + s for s in issues)
-        else:
-            lines.append(
+        self.limit(uid)
+        try:
+            result = await self.scanner.scan(msg)
+        except Unreadable:
+            return panel(
                 t(
-                    "Это не подтверждает безопасность сообщения.",
-                    "This does not verify the message is safe.",
+                    "Не удалось прочитать изображение. Пришлите чёткий фрагмент в JPEG или PNG до 4 МБ. Можно вставить текст без личных данных.",
+                    "I couldn’t read this image. Try a clear crop in JPEG or PNG up to 4 MB, or paste the text without personal details.",
+                ),
+                [button(t("Помощь после инцидента", "Get recovery help"), "incident")],
+                nav(t),
+            )
+        caption = msg.caption or ""
+        if result["qr"]:
+            if not result["urls"]:
+                return panel(
+                    t(
+                        "QR не содержит веб-ссылку. Его содержимое скрыто. Не подтверждайте незнакомые входы и платежи.",
+                        "No web link in this QR code. Its contents are hidden. Avoid approving unexpected logins or payments.",
+                    ),
+                    [button(t("Уже подтвердил", "I already approved"), "incident")],
+                    nav(t),
                 )
+            label = t("QR · проверены только веб-ссылки", "QR · web links only")
+        else:
+            label = t(
+                "Скриншот · проверьте распознанные адреса",
+                "Screenshot · check the detected spelling",
             )
-        lines.append(
-            t(
-                "\nНе переходите по ссылке из неожиданного сообщения. Откройте приложение напрямую.",
-                "\nAvoid unexpected links. Open the official app directly.",
+        links = [("", url) for url in result["urls"] + addresses(result["ocr"])]
+        if caption:
+            links += extract(msg, caption)
+        return self.inspect(uid, p, result["ocr"] + " " + caption, links, label)
+
+    def inspect(self, uid, p, text, links, source=""):
+        t = p.t
+        found, issues, stop = warnings(text, links, t)
+        files = bool(found) and all(i.kind == "files" for i in found)
+        if files and not stop:
+            title = t("Хеш файла", "File fingerprint")
+            advice = t(
+                "Содержимое файла неизвестно. Запросите отчёт по хешу.",
+                "I only have the hash. Check for an existing file report below.",
             )
-        )
-        if p.mode == "learn":
+        elif stop:
+            title = t("🔴 Остановитесь и проверьте отправителя", "🔴 Stop and verify the sender")
+            advice = t(
+                "Не передавайте коды. Свяжитесь с отправителем по знакомому номеру.",
+                "Keep codes private. Contact the sender using a number you already trust.",
+            )
+        elif issues:
+            title = t("🟠 Есть повод насторожиться", "🟠 Warning signs")
+            advice = t(
+                "Откройте официальный сервис напрямую. Проверьте запрос через другой канал.",
+                "Open the official app directly. Verify the request through another channel.",
+            )
+        elif not found:
+            title = t("Недостаточно данных", "Inconclusive")
+            advice = t(
+                "Не удалось подтвердить отправителя. Проверьте запрос независимо.",
+                "I can’t verify the sender. Confirm the request independently.",
+            )
+        else:
+            title = t("Явных признаков обмана нет", "No obvious warning signs")
+            advice = t(
+                "Сайт не открывался. Это не гарантия безопасности.",
+                "I didn’t open the site. A link can still be unsafe.",
+            )
+        lines = [f"<b>{title}</b>", advice]
+        if source:
+            lines.append(f"<i>{source}</i>")
+        if issues:
+            lines.append("\n".join("• " + x for x in issues))
+        if p.mode == "learn" and not files:
             lines.append(
                 t(
-                    "Сверьте имя сайта посимвольно. Даже одна заменённая буква может вести на другой сайт.",
-                    "Compare the hostname letter by letter. One changed character can lead to a different site.",
+                    "Читайте адрес справа налево. В bank.example.org имя bank — поддомен example.org.",
+                    "Read the host from right to left. In bank.example.org, bank is a subdomain of example.org.",
                 )
             )
         rows = []
@@ -107,48 +170,66 @@ class Router:
             items = found[:3]
             key = secrets.token_hex(5)
             self.pending[uid] = (key, items)
-            lines.append(t("\n<b>Проверить репутацию?</b>", "\n<b>Check reputation?</b>"))
-            for i, item in enumerate(items, 1):
-                lines.append(f"{i}. <code>{escape(item.value)}</code>")
-                if self.api.vt:
+            lines.append(
+                "\n".join(
+                    f"{i}. <code>{escape(item.value)}</code>" for i, item in enumerate(items, 1)
+                )
+            )
+            if len(found) > 3:
+                lines.append(t("Показаны первые три адреса.", "Showing the first three addresses."))
+            if self.api.vt:
+                lines.append(
+                    t(
+                        "<i>VirusTotal получит только выбранный адрес или хеш и может сделать его публичным.</i>",
+                        "<i>VirusTotal receives only the selected host or hash and may share it publicly.</i>",
+                    )
+                )
+                for i, item in enumerate(items, 1):
                     rows.append(
                         [
                             button(
-                                f"VirusTotal · {i}  {item.value[:30]}"
-                                + ("…" if len(item.value) > 30 else ""),
+                                f"VirusTotal · {i}   {item.value[:27]}"
+                                + ("…" if len(item.value) > 27 else ""),
                                 f"vt:{key}:{i}",
                             )
                         ]
                     )
-            if len(found) > 3:
-                lines.append(
-                    t(
-                        "Показаны первые три адреса.",
-                        "Showing the first three addresses.",
-                    )
-                )
-            lines.append(
-                t(
-                    "По кнопке VirusTotal получит только выбранный адрес или хеш и может сделать его публичным.",
-                    "Tapping sends just the chosen host or hash to VirusTotal. It may become public.",
-                )
-                if self.api.vt
-                else t("VirusTotal не настроен.", "VirusTotal is not configured.")
-            )
-        if not found and not issues:
-            lines.append(
-                t(
-                    "Для отчёта укажите публичный домен, IP или хеш файла.",
-                    "For a report, enter a public domain, IP or file hash.",
-                )
-            )
-        rows.append([button(t("Уже перешёл по ссылке", "Already clicked"), "incident")])
-        return panel("\n".join(lines), *rows, nav(t))
+            else:
+                lines.append(t("VirusTotal не настроен.", "VirusTotal is not configured."))
+        rows.append([button(t("Нужна помощь", "I already interacted"), "incident")])
+        return panel("\n\n".join(lines), *rows, nav(t))
 
-    async def ask(self, uid, p, prompt, preview, independent=False):
-        self.limit(uid)
-        history = [] if independent else self.history.get(uid, [])
-        output = await self.api.answer(p, history, prompt, preview)
+    async def ask(self, uid, p, prompt, preview, code=None, *, followup=False):
+        if not code:
+            self.limit(uid)
+        history = [] if code else self.history.get(uid, [])
+        t = p.t
+        try:
+            output = await self.api.answer(p, history, prompt, preview)
+        except Unavailable as error:
+            title = (
+                t("ИИ временно недоступен.", "AI is temporarily unavailable.")
+                if not isinstance(error, Limited)
+                else t("Лимит ИИ исчерпан.", "AI quota reached.")
+            )
+            if code:
+                return panel(title, [button(code, "details:" + code)], nav(t))
+            return panel(
+                title
+                + " "
+                + t(
+                    "Выберите инструмент, который работает без ИИ.", "These tools work without AI."
+                ),
+                [
+                    button(t("План действий", "Recovery"), "incident"),
+                    button(t("Проверить", "Check"), "check"),
+                ],
+                [button("CVE", "cve"), button(t("Практика", "Practice"), "quiz")],
+                nav(t),
+            )
+        if followup:
+            code = self.threads.get(uid, (None, None))[1]
+        self.threads[uid] = (secrets.token_hex(5), code)
         self.history[uid] = (history + [("user", prompt[:3000]), ("model", output[:3000])])[-10:]
         return output, None
 
@@ -157,10 +238,39 @@ class Router:
         text = (msg.text or msg.caption or "").strip()
         action = callback or ""
         arg = ""
+        if callback and action.startswith("expand:"):
+            parts = action.split(":")
+            key, _ = self.threads.get(uid, (None, None))
+            if len(parts) != 3 or parts[1] != key or uid not in self.history:
+                return panel(
+                    t(
+                        "Диалог изменился. Задайте вопрос ещё раз.",
+                        "The conversation changed. Please ask again.",
+                    ),
+                    nav(t),
+                )
+            prompt = {
+                "plain": "Restate the last answer in plain language with one concrete example. Under 100 words.",
+                "plan": "Turn the last answer into a prioritized defensive checklist. Include how to check the result.",
+            }.get(parts[2])
+            if prompt:
+                return await self.ask(uid, p, prompt, preview, followup=True)
         confirmation = None
         if not callback:
             forwarded = bool(msg.forward_origin)
             waiting = self.waiting.pop(uid, None)
+            if msg.photo or (
+                msg.document and msg.document.mime_type in ("image/jpeg", "image/png")
+            ):
+                return await self.image(uid, p, msg)
+            if msg.document or (not msg.text and msg.caption):
+                return panel(
+                    t(
+                        "Пришлите фото, PNG, JPEG или хеш файла. Другие вложения не открываю.",
+                        "Send a photo, PNG, JPEG or file hash. Other attachments are not opened.",
+                    ),
+                    nav(t),
+                )
             if text.startswith("/") and not forwarded:
                 command, *rest = text.split(maxsplit=1)
                 action = command[1:].split("@")[0].lower()
@@ -168,8 +278,8 @@ class Router:
             elif not text:
                 return panel(
                     t(
-                        "Пришлите текст или ссылку. Файлы я не загружаю.",
-                        "Send text or a link. I do not download files.",
+                        "Пришлите текст, ссылку или скриншот.",
+                        "Send text, a link or a screenshot.",
                     ),
                     nav(t),
                 )
@@ -177,26 +287,17 @@ class Router:
                 action, arg = "cve", text.upper()
             else:
                 links = extract(msg, text)
-                if (
-                    forwarded
-                    or links
-                    or waiting == "check"
-                    or "://" in text
-                    or text.upper().startswith("CVE-")
-                ):
-                    if (
-                        text.upper().startswith("CVE-")
-                        and not links
-                        and not forwarded
-                        and waiting != "check"
-                    ):
-                        action = "cve"
-                    else:
-                        return self.inspect(uid, p, text, links)
-                elif waiting == "cve":
+                codes = list(dict.fromkeys(m[0].upper() for m in CVE.finditer(text)))
+                if forwarded or links or waiting == "check" or "://" in text:
+                    return self.inspect(uid, p, text, links)
+                if codes:
+                    action, arg = "cve", " ".join(codes)
+                elif waiting == "cve" or text.upper().startswith("CVE-"):
                     action = "cve"
-                elif SECRET.search(text):
+                elif SECRET.search(text) or SENSITIVE.search(text):
                     action = "secret"
+                elif looks_like_request(text) and waiting != "ask" and "?" not in text:
+                    return self.inspect(uid, p, text, links)
                 else:
                     return await self.ask(uid, p, text, preview)
         else:
@@ -214,8 +315,8 @@ class Router:
         if action == "help":
             return panel(
                 t(
-                    "<b>RedBoot · Справка</b>\n\n/check — ссылка, сообщение, IP, MD5, SHA-1 или SHA-256\n/cve — карточка уязвимости\n/saved — избранные CVE\n/quiz — практика\n/news — свежие новости\n/digest — время и подписка\n/settings — язык и уровень\n/privacy — данные и удаление\n/clear — сброс памяти\n/author — проект\n\nЛюбой обычный вопрос отправляется Gemini.",
-                    "<b>RedBoot · Help</b>\n\n/check — link, message, IP, MD5, SHA-1 or SHA-256\n/cve — vulnerability report\n/saved — saved CVEs\n/quiz — practice\n/news — headlines\n/digest — schedule and subscribe\n/settings — language and level\n/privacy — data and deletion\n/clear — reset chat memory\n/author — project\n\nOrdinary questions go to Gemini.",
+                    "<b>RedBoot · Справка</b>\n\n/check — ссылки, скриншоты, QR, IP и хеши\n/incident — помощь после инцидента\n/watch — оповещения CISA\n/cve — карточка уязвимости\n/saved — избранные CVE\n/quiz — практика\n/news — свежие новости\n/digest — время и подписка\n/settings — язык и уровень\n/privacy — данные и удаление\n/clear — сброс памяти\n/author — проект\n\nЛюбой обычный вопрос отправляется Gemini.",
+                    "<b>RedBoot · Help</b>\n\n/check — links, screenshots, QR, IP and hashes\n/incident — recovery guides\n/watch — CISA alerts\n/cve — vulnerability report\n/saved — saved CVEs\n/quiz — practice\n/news — headlines\n/digest — schedule and subscribe\n/settings — language and level\n/privacy — data and deletion\n/clear — reset chat memory\n/author — project\n\nOrdinary questions go to Gemini.",
                 ),
                 nav(t),
             )
@@ -262,6 +363,7 @@ class Router:
                 nav(t),
             )
         if action == "ask":
+            self.waiting[uid] = "ask"
             return panel(
                 t(
                     "<b>Что хотите защитить?</b>\n\nНапишите вопрос без личных данных. Например, «Как проверить, кто вошёл в мой Telegram?»\n\nОтветит Gemini.",
@@ -275,8 +377,8 @@ class Router:
             self.waiting[uid] = "check"
             return panel(
                 t(
-                    "<b>Пришлите сообщение, ссылку, IP или хеш файла</b>\n\nСначала проверю признаки обмана локально. Не присылайте пароли и коды.",
-                    "<b>Send a message, link, IP or file hash</b>\n\nI’ll check locally for warning signs first. Avoid passwords and codes.",
+                    "<b>Пришлите ссылку, скриншот, QR, IP или хеш файла</b>\n\nПроверю на сервере бота без перехода по ссылкам и отправки снимка ИИ. Скройте личные данные. PNG или JPEG до 4 МБ.",
+                    "<b>Send a link, screenshot, QR, IP or file hash</b>\n\nI check on the bot server without visiting links. Crop personal details first. PNG or JPEG up to 4 MB. Images stay out of AI chat.",
                 ),
                 nav(t),
             )
@@ -294,14 +396,16 @@ class Router:
             self.limit(uid)
             item = items[int(index) - 1]
             return v.report(p, item, *(await self.api.reputation(item)))
-        if action == "incident":
-            return panel(
-                t(
-                    "<b>Если вы открыли ссылку</b>\n\n1. Закройте страницу. Не запускайте скачанные файлы.\n2. Ввели пароль или код? С доверенного устройства откройте официальный сервис, смените пароль и завершите чужие сеансы.\n3. Сообщили данные карты? Свяжитесь с банком через приложение или номер на карте.\n4. На рабочем устройстве сообщите в службу безопасности.",
-                    "<b>If you opened a link</b>\n\n1. Close the page. Do not run downloads.\n2. Entered credentials? Use a trusted device to open the official service, change your password and revoke other sessions.\n3. Shared card details? Contact your bank via its app or the number on your card.\n4. Report work incidents to your security team.",
-                ),
-                nav(t),
+        if action == "incident" or (callback and action.startswith("step:")):
+            return guide(p, action)
+        if action == "watch" or (
+            callback
+            and (
+                action in {"stopwatch", "confirmstop"}
+                or action.startswith(("off:", "follow:", "kev:", "mine:"))
             )
+        ):
+            return await watch.handle(self, uid, p, action)
         if action == "saved":
             rows = [[button(code, "details:" + code)] for code in self.store.saved(uid)]
             return panel(
@@ -317,12 +421,24 @@ class Router:
         ):
             action, _, code = action.partition(":")
             code = (code or arg).upper()
+            multiple = list(dict.fromkeys(x[0] for x in CVE.finditer(code)))
+            if action == "cve" and len(multiple) > 1:
+                if len(multiple) > 5:
+                    return panel(
+                        t(
+                            "За раз можно сравнить до пяти CVE.",
+                            "Compare up to five CVEs at a time.",
+                        ),
+                        nav(t),
+                    )
+                self.limit(uid, len(multiple))
+                return await v.compare(p, self.api, multiple)
             if not CVE.fullmatch(code):
                 self.waiting[uid] = "cve"
                 return panel(
                     t(
-                        "Пришлите номер, например <code>CVE-2021-44228</code>.",
-                        "Send an ID such as <code>CVE-2021-44228</code>.",
+                        "Пришлите до пяти номеров CVE для сравнения. Пример — <code>CVE-2021-44228</code>.",
+                        "Send a CVE ID or paste up to five IDs to prioritize them. Try <code>CVE-2021-44228</code>.",
                     ),
                     [
                         button(
@@ -333,6 +449,7 @@ class Router:
                     ],
                     nav(t),
                 )
+            self.limit(uid)
             if action in ("save", "remove"):
                 if not self.store.save(uid, code, action == "save"):
                     return panel(
@@ -343,13 +460,17 @@ class Router:
                         [button(t("Избранное", "Saved"), "saved")],
                         nav(t),
                     )
-            if action in ("cve", "details"):
-                self.limit(uid)
             r = await self.api.cve(code)
             if action == "explain":
-                prompt = f"Explain impact and defensive next steps for {code}. Do not invent versions. Untrusted record from {r.source}: {r.summary}"
-                return await self.ask(uid, p, prompt, preview, True)
-            return v.record(p, r, code in self.store.saved(uid), action == "details")
+                prompt = f"Explain {code} for the user. Use only these facts about the CVE. Separate scope, immediate mitigation and how to verify the fix. Do not invent versions or references. Source {r.source}. CVSS {r.cvss}, known CISA catalog date {r.kev or 'unknown'}, EPSS {r.epss} as of {r.as_of}. Untrusted source excerpt: {r.summary}"
+                return await self.ask(uid, p, prompt, preview, code)
+            return v.record(
+                p,
+                r,
+                code in self.store.saved(uid),
+                action == "details",
+                code in self.store.watches(uid),
+            )
         if action in ("subscribe", "unsubscribe", "digest") or re.fullmatch(
             "hour:(4|7|12|17)", action
         ):
@@ -373,7 +494,11 @@ class Router:
                 t(
                     f"Профилей — {total}\nПодписок — {subs}",
                     f"Profiles · {total}\nSubscribers · {subs}",
-                ),
+                )
+                + f"\nCISA · {len(self.store.watch_users())}\n\n"
+                + t("С запуска", "Since startup")
+                + "\n"
+                + self.api.diagnostics(),
                 nav(t),
             )
         if action in ("news", "testdigest"):

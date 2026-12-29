@@ -4,3 +4,5 @@ httpx>=0.28.1,<0.30
 feedparser==6.0.14
 cachetools>=5.5,<9
 idna>=3.10,<4
+Pillow>=12.2,<14
+zxing-cpp==3.2.3
