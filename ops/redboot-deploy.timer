@@ -1,0 +1,11 @@
+[Unit]
+Description=Check GitHub main for RedBoot updates
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=60s
+AccuracySec=3s
+Unit=redboot-deploy.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Deploy the latest RedBoot main revision
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -u /usr/local/lib/redboot/deploy.py
+TimeoutStartSec=15min
+UMask=0077
