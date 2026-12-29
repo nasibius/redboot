@@ -305,3 +305,36 @@ class UserFlows(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("redirect parameter", text)
         self.api.answer.assert_not_awaited()
         self.api.reputation.assert_not_awaited()
+
+    async def test_component_match_is_labelled_and_alert_stays_specific(self):
+        entry = replace(
+            next(iter(self.entries.values())),
+            vendor="Google",
+            product="Chromium V8",
+            advisory="Affects Chrome <component>. See CVE-2024-1234.",
+        )
+        self.api.catalogue.return_value = {entry.code: entry}
+        body, keys = await self.run_bot("/radar Chrome")
+        self.assertIn("Matched in advisory", body)
+        text, keys = await self.run_bot(cb=find(keys, ":open-"))
+        self.assertIn("&lt;component&gt;", text)
+        await self.run_bot(cb=find(keys, ":add"))
+        self.assertEqual(set(self.store.watches(1)), {"prod:Google · Chromium V8"})
+        body, _ = await self.run_bot("/radar CVE-2024-1234")
+        self.assertIn("No matches", body)
+
+    async def test_feed_includes_name_and_description(self):
+        row = {
+            "cveID": "CVE-2026-8282",
+            "vendorProject": "Vendor",
+            "product": "Engine",
+            "dateAdded": "2026-06-01",
+            "requiredAction": "Update",
+            "shortDescription": "A component in ExampleApp",
+            "vulnerabilityName": "Runtime error",
+        }
+        data = kev.parse({"count": 1, "vulnerabilities": [row]})
+        record = data[row["cveID"]]
+        self.assertIn("exampleapp", record.searchable)
+        self.assertIn("runtime", record.searchable)
+        self.assertNotIn("exampleapp", record.labels)

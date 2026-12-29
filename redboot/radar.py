@@ -8,7 +8,7 @@ from html import escape
 from cachetools import TTLCache
 
 from . import watch
-from .inspect import SECRET, SENSITIVE
+from .inspect import CVE, SECRET, SENSITIVE
 from .views import Button, button, nav, panel
 
 
@@ -67,14 +67,20 @@ class Radar:
             state.selection = ""
         if cmd == "list":
             state.selection = ""
+        # Match component advisories too. A CVE ID must match the record
+        # itself, even when another advisory cross-references it.
+        exact = next((w.upper() for w in state.words if CVE.fullmatch(w)), None)
         rows = [
-            row
-            for row in entries.values()
-            if (not state.ransomware or row.ransomware)
-            and all(
-                word in f"{row.vendor} {row.product} {row.code}".casefold() for word in state.words
-            )
+            r
+            for r in entries.values()
+            if (not state.ransomware or r.ransomware)
+            and (not exact or r.code == exact)
+            and all(w in (r.searchable if len(w) >= 3 else r.labels) for w in state.words)
         ]
+
+        def mention(r):
+            return next((w for w in state.words if w not in r.labels), None)
+
         if cmd == "prev":
             state.offset = max(0, state.offset - 4)
         if cmd == "next":
@@ -117,6 +123,20 @@ class Radar:
                 if row.ransomware
                 else t("Применение вымогателями неизвестно.", "Ransomware use is unknown.")
             )
+            if word := mention(row):
+                start = max(0, row.advisory.casefold().find(word) - 70)
+                excerpt = (
+                    ("…" if start else "")
+                    + row.advisory[start : start + 240]
+                    + ("…" if start + 240 < len(row.advisory) else "")
+                )
+                heading += (
+                    "\n\n"
+                    + t("Упоминание в описании CISA", "Mentioned in the CISA advisory")
+                    + "\n<blockquote>"
+                    + escape(excerpt)
+                    + "</blockquote>"
+                )
             return panel(
                 heading
                 + "\n"
@@ -171,6 +191,11 @@ class Radar:
             lines.append(
                 f"<b>{i}   {escape(row.vendor)} · {escape(row.product)}</b>\n<code>{row.code}</code>  ·  {row.added}"
                 + ("  ·  🔒" if row.ransomware else "")
+                + (
+                    "\n<i>" + t("Совпадение в описании", "Matched in advisory") + "</i>"
+                    if mention(row)
+                    else ""
+                )
             )
             keys.append(key(f"{i} · {row.code}", "open-" + row.code))
         pages = []

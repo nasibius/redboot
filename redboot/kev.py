@@ -1,6 +1,6 @@
 """CISA Known Exploited Vulnerabilities data source."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
 from .inspect import CVE
@@ -19,6 +19,14 @@ class Entry:
     added: str
     action: str
     ransomware: bool
+    advisory: str = ""
+    labels: str = field(init=False, repr=False)
+    searchable: str = field(init=False, repr=False)
+
+    def __post_init__(self):
+        labels = f"{self.vendor} {self.product} {self.code}".casefold()
+        object.__setattr__(self, "labels", labels)
+        object.__setattr__(self, "searchable", labels + " " + self.advisory.casefold())
 
 
 def parse(data):
@@ -37,5 +45,8 @@ def parse(data):
             date.fromisoformat(item["dateAdded"]).isoformat(),
             " ".join(item["requiredAction"].split())[:400],
             item.get("knownRansomwareCampaignUse") == "Known",
+            " ".join(
+                (item.get("vulnerabilityName", "") + " " + item.get("shortDescription", "")).split()
+            )[:1800],
         )
     return dict(sorted(entries.items(), key=lambda pair: pair[1].added, reverse=True))
