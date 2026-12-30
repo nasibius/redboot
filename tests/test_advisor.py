@@ -65,6 +65,22 @@ class Assistance(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Malicious: 2", turns)
         self.assertNotIn("example.com", turns)
 
+    async def test_unfamiliar_device_uses_trusted_session(self):
+        text, keys = await self.send(
+            "I use Telegram on iPhone and see an unfamiliar laptop in Devices. What should I do first?"
+        )
+        self.assertIn("On your own trusted device", text)
+        self.assertIn("Settings → Devices", text)
+        self.assertFalse(keys.inline_keyboard)
+        self.api.answer.assert_not_awaited()
+        await self.send("I ended it. How do I verify?")
+        context = str(self.api.answer.await_args.args[1])
+        self.assertIn("iPhone", context)
+        self.assertIn("laptop", context)
+        self.assertIsNone(recovery.detect("I already terminated the unfamiliar Telegram session."))
+        self.assertEqual(recovery.detect("В Telegram чужой сеанс"), "session")
+        self.assertIsNone(recovery.detect("Я не могу завершить чужой сеанс Telegram"))
+
     async def test_local_recovery_with_context(self):
         await self.send("How do I secure Telegram on my iPhone?")
         text, keys = await self.send("I gave them the code")

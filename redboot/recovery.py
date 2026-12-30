@@ -65,6 +65,24 @@ PATHS = {
             ),
         ],
     ),
+    "session": (
+        ("Незнакомый сеанс Telegram", "Unfamiliar Telegram session"),
+        TG,
+        [
+            (
+                "На своём доверенном устройстве откройте Telegram → Настройки → Устройства. Выберите незнакомый сеанс в списке и завершите его. Не выходите из своего аккаунта.",
+                "On your own trusted device, open Telegram → Settings → Devices. Select the unfamiliar entry in the list and tap Terminate Session. Stay signed in on your device.",
+            ),
+            (
+                "Откройте Настройки → Конфиденциальность → Облачный пароль. Включите его, если он ещё не настроен. Защитите почту для восстановления.",
+                "Open Settings → Privacy and Security → Two-Step Verification. Enable it if it’s off. Secure the recovery email too.",
+            ),
+            (
+                "Снова откройте «Устройства». Убедитесь, что остались только ваши сеансы. Проверьте, не появились ли сообщения, которые вы не отправляли.",
+                "Reopen Devices and confirm only your own sessions remain. Check for messages you didn’t send.",
+            ),
+        ],
+    ),
     "telegram": (
         ("Потерял доступ к Telegram", "Telegram account at risk"),
         TG,
@@ -190,6 +208,21 @@ def detect(text, context=None):
     account = service(clean)
     if not account and not re.search(r"mail|bank|почт|банк|instagram|whatsapp", clean):
         account = context
+    if any(re.search(ACTIONS["payment"], c) for c in actions):
+        return "payment"
+    if (
+        account == "telegram"
+        and re.search(
+            r"\b(?:unknown|unfamiliar|strange|suspicious|unrecognized|чуж\w*|незнаком\w*|неизвестн\w*)\s+"
+            r"(?:active |активн\w* )?(?:session|laptop|device|login|сеанс\w*|устройств\w*|ноутбук\w*|вход)\b",
+            clean,
+        )
+        and not re.search(
+            r"ended|terminated|removed|завершил|отключил|удалил|can't|cannot|не могу|не получается",
+            clean,
+        )
+    ):
+        return "session"
     if account and LOCKED.search(clean) and not re.search(r"not hacked|не взломал", clean):
         return account
     for key, pattern in ACTIONS.items():

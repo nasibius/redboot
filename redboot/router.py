@@ -253,13 +253,14 @@ class Router:
         result = recovery.guide(p, key)
         if key in recovery.PATHS:
             label, _, steps = recovery.PATHS[key]
-            platform = re.search(
-                r"(?i)\b(?:iphone|ipad|android|windows|macos|linux|gmail|telegram|айфон\w*|андроид\w*|телеграм\w*)\b",
+            # Preserve only a small allowlist, including both device and service.
+            platforms = re.findall(
+                r"(?i)\b(?:iphone|ipad|android|windows|macos|linux|gmail|telegram|laptop|айфон|андроид|ноутбук)\b",
                 text,
             )
             self.history[uid] = advisor.remember(
                 self.history.get(uid, []),
-                label[1] + (" · " + platform[0] if platform else ""),
+                " · ".join([label[1], *dict.fromkeys(platforms[:4])]),
                 "Recovery advice already given (completion unknown): "
                 + " ".join(step[1] for step in steps),
             )
