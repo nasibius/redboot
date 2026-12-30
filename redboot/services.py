@@ -15,9 +15,8 @@ import feedparser
 import httpx
 from cachetools import TTLCache
 
-from . import advisor, kev
+from . import advisor, kev, models
 from .inspect import CVE, target
-from .storage import PER_DAY, PER_MINUTE
 from .traffic import HANDLERS
 
 FEEDS = (
@@ -40,6 +39,10 @@ class Unavailable(Exception):
 
 class Limited(Unavailable):
     pass
+
+
+class Congested(Limited):
+    """An enabled model may have room later. Never retry a safety block."""
 
 
 class Missing(Unavailable):
@@ -130,9 +133,11 @@ class Services:
         self.http_slots = asyncio.Semaphore(8)
         self.counters = Counter()
         self.durations = deque(maxlen=500)
-        self.ai_slots = asyncio.Semaphore(5)
+        self.ai_slots = asyncio.Semaphore(8)
         self.ai_admission = asyncio.Semaphore(HANDLERS - 8)
-        self.ai_resume = 0.0
+        self.ai_resume = {}
+        self.last_failure = Counter()
+        self.inflight = Counter()
         self.queue = None
 
     async def cached(self, key, fetch):
@@ -172,8 +177,14 @@ class Services:
         queue = self.queue
         status = "AI off"
         if self.gemini and self.store:
-            minute, day = self.store.ai_usage()
-            status = f"{advisor.MODEL} · {minute}/{PER_MINUTE} (60s) · {day}/{PER_DAY} (24h)"
+            rows = []
+            for model in models.POOL:
+                minute, tokens, day = self.store.ai_usage(model)
+                ok = self.counters["answers:" + model.name]
+                rows.append(
+                    f"{model.name} · {minute}/{model.rpm} RPM · {tokens}/{model.tpm} TPM · {day}/{model.daily} (24h) · ✓{ok}"
+                )
+            status = "\n".join(rows)
         return (
             status
             + "\n"
@@ -301,76 +312,138 @@ class Services:
 
         return await self.cached("news", fetch)
 
+    def cooling(self, model):
+        return self.ai_resume.get(model, 0) > time.monotonic()
+
+    def pause(self, model, delay=None):
+        self.last_failure[model] += 1
+        wait = delay or min(300, 15 * 2 ** min(5, self.last_failure[model] - 1))
+        self.ai_resume[model] = max(self.ai_resume.get(model, 0), time.monotonic() + wait)
+        self.counters["paused:" + model.name] += 1
+
+    def retry_ready(self):
+        """Avoid polling the provider or every waiting chat when a pool is empty."""
+        if not self.gemini or not self.store:
+            return True
+        temporary = False
+        for model in models.POOL:
+            rpm, tpm, day = self.store.ai_usage(model)
+            if day >= model.daily:
+                continue
+            temporary = True
+            if (
+                not self.cooling(model)
+                and rpm < model.rpm
+                and tpm < model.tpm
+                and self.inflight[model] < 3
+            ):
+                return True
+        # Drain the queue with an explicit message on sustained daily exhaustion.
+        return not temporary
+
     async def answer(self, profile, history, prompt):
+        if not self.gemini or len(prompt) > 4096:
+            raise Unavailable
         try:
-            # Leave room for local tools when model requests pile up.
-            try:
-                async with asyncio.timeout(3):
-                    await self.ai_admission.acquire()
-            except TimeoutError:
-                raise Unavailable from None
-            try:
+            if self.ai_admission.locked():
+                raise Congested
+            async with self.ai_admission, asyncio.timeout(38), self.ai_slots:
                 return await self._answer(profile, history, prompt)
-            finally:
-                self.ai_admission.release()
+        except TimeoutError:
+            raise Congested from None
         except Unavailable:
             self.counters["ai_fallback"] += 1
             raise
 
     async def _answer(self, profile, history, prompt):
-        if not self.gemini or len(prompt) > 4096:
-            raise Unavailable
         body = advisor.request(profile, history, prompt)
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{advisor.MODEL}:streamGenerateContent?alt=sse"
+        estimate = models.estimate(body)
+        alternatives = models.preference(profile, history, estimate)
+        temporary = False
+        for model in alternatives:
+            if not self.gemini:
+                raise Unavailable
+            if self.cooling(model) or self.inflight[model] >= 3:
+                temporary = True
+                continue
+            if self.store is not None:
+                reservation = self.store.reserve_ai(model, estimate)
+                if reservation is None:
+                    if estimate <= model.tpm and self.store.ai_usage(model)[2] < model.daily:
+                        temporary = True
+                    continue
+            self.inflight[model] += 1
+            try:
+                async with asyncio.timeout(
+                    9 if model in (models.GEMMA_FAST, models.GEMMA_LARGE) else 16
+                ):
+                    answer, actual = await self.generate(model, body)
+            except Congested:
+                temporary = True
+                continue
+            except (httpx.TransportError, TimeoutError):
+                self.pause(model)
+                temporary = True
+                continue
+            finally:
+                self.inflight[model] -= 1
+            if self.store is not None:
+                self.store.measure_ai(reservation, actual)
+            self.counters["answers:" + model.name] += 1
+            self.last_failure[model] = 0
+            return answer
+        if temporary:
+            raise Congested
+        raise Limited
+
+    async def generate(self, model, body):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model.name}:streamGenerateContent?alt=sse"
         output = ""
         finished = False
+        actual = None
         try:
-            async with (
-                asyncio.timeout(55),
-                self.ai_slots,
-            ):
-                if not self.gemini:
+            async with self.http.stream(
+                "POST",
+                url,
+                headers={"x-goog-api-key": self.gemini},
+                json=body,
+                timeout=15,
+                follow_redirects=False,
+            ) as resp:
+                if resp.status_code in (401, 402, 403):
+                    self.gemini = None
                     raise Unavailable
-                if self.ai_resume > time.monotonic():
-                    raise Limited
-                if self.store is not None and not self.store.reserve_ai():
-                    raise Limited
-                async with self.http.stream(
-                    "POST",
-                    url,
-                    headers={"x-goog-api-key": self.gemini},
-                    json=body,
-                    timeout=35,
-                ) as resp:
-                    if resp.status_code in (401, 402, 403):
-                        self.gemini = None
+                if resp.status_code in (429, 500, 502, 503, 504):
+                    delay = resp.headers.get("Retry-After", "")
+                    wait = max(1, int(delay)) if re.fullmatch(r"[0-9]{1,6}", delay) else None
+                    self.pause(model, wait)
+                    raise Congested
+                if resp.status_code == 404:
+                    self.pause(model, 3600)
+                    raise Congested
+                if not resp.is_success:
+                    raise Unavailable
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    event = json.loads(line[5:])
+                    if "error" in event or event.get("promptFeedback", {}).get("blockReason"):
                         raise Unavailable
-                    if resp.status_code == 429:
-                        delay = resp.headers.get("Retry-After", "")
-                        wait = int(delay) if re.fullmatch(r"[0-9]{1,6}", delay) else 30
-                        self.ai_resume = max(self.ai_resume, time.monotonic() + max(1, wait))
-                        raise Limited
-                    resp.raise_for_status()
-                    async for line in resp.aiter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        event = json.loads(line[5:])
-                        if "error" in event:
-                            raise Unavailable
-                        for c in event.get("candidates", [])[:1]:
-                            if reason := c.get("finishReason"):
-                                if reason != "STOP":
-                                    raise Unavailable
-                                finished = True
-                            output += "".join(
-                                p.get("text", "")
-                                for p in c.get("content", {}).get("parts", [])
-                                if not p.get("thought")
-                            )
-                        if len(output) > 7200:
-                            raise Unavailable
-        except (httpx.HTTPError, ValueError, TypeError, TimeoutError, AttributeError):
+                    actual = event.get("usageMetadata", {}).get("promptTokenCount", actual)
+                    for c in event.get("candidates", [])[:1]:
+                        if reason := c.get("finishReason"):
+                            if reason != "STOP":
+                                raise Unavailable
+                            finished = True
+                        output += "".join(
+                            part.get("text", "")
+                            for part in c.get("content", {}).get("parts", [])
+                            if not part.get("thought")
+                        )
+                    if len(output) > 7200:
+                        raise Unavailable
+        except (ValueError, TypeError, AttributeError):
             raise Unavailable from None
         if not finished or not output.strip():
             raise Unavailable
-        return output.strip()
+        return output.strip(), actual

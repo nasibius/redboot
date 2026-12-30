@@ -1,13 +1,15 @@
 import re
 import secrets
 import sys
-from dataclasses import replace
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from cachetools import TTLCache
 from telegram import MessageEntity
 
-from . import advisor, radar, recovery, watch
+from . import advisor, instant, radar, recovery, watch
 from . import views as v
 from .inspect import (
     CVE,
@@ -19,13 +21,13 @@ from .inspect import (
     warnings,
 )
 from .links import describe, inspect_domains
-from .services import Limited, Unavailable
+from .services import Congested, Limited, Unavailable
 from .views import button, nav, panel
 from .vision import Scanner, Unreadable
 
 
 def version_title():
-    title = "<b>RedBoot 5.0</b>"
+    title = "<b>RedBoot 5.1</b>"
     revision = Path(__file__).resolve().parent.parent / "REVISION"
     if revision.is_file():
         sha = revision.read_text().strip()
@@ -72,6 +74,17 @@ def history_size(turns):
     return 512 + sum(sys.getsizeof(text) + 96 for _, text in turns)
 
 
+MAX_QUEUED = 1200
+MAX_WAIT = 25 * 60
+
+
+@dataclass
+class WaitingQuestion:
+    prompt: str
+    expires: float
+    active: bool = False
+
+
 class Router:
     def __init__(self, store, services, owner):
         self.store, self.api, self.owner = store, services, owner
@@ -79,10 +92,12 @@ class Router:
         self.pending = TTLCache(3000, ttl=600)
         self.waiting = TTLCache(3000, ttl=600)
         self.budget = TTLCache(10000, ttl=60)
+        self.backlog = OrderedDict()
         self.scanner = Scanner()
         self.radar = radar.Radar()
 
     def clear(self, uid):
+        self.backlog.pop(uid, None)
         self.radar.sessions.pop(uid, None)
         self.history.pop(uid, None)
         self.waiting.pop(uid, None)
@@ -266,14 +281,21 @@ class Router:
             )
         return result
 
-    async def ask(self, uid, p, prompt, record=None):
-        if record is None:
+    async def ask(self, uid, p, prompt, record=None, *, queued=False):
+        if record is None and not queued:
             self.limit(uid)
         history = self.history.get(uid, [])
         if re.search("[а-яё]", prompt, re.I):
             p = replace(p, lang="ru")
         t = p.t
         try:
+            # Keep single-turn definitions local. Never reuse model output
+            # across chats, even when questions happen to look identical.
+            if not history and p.mode == "simple" and (answer := instant.lookup(p, prompt)):
+                self.history[uid] = advisor.remember([], prompt, answer)
+                return answer, None
+            if self.backlog and not queued and record is None:
+                raise Congested
             output = await self.api.answer(p, history, prompt)
         except Unavailable as error:
             if record:
@@ -284,17 +306,29 @@ class Router:
                     True,
                     record.id in self.store.watches(uid),
                 )
-            if recovery.TELEGRAM.search(prompt) and re.search(
-                r"(?i)session|device|сеанс|устройств|вход", prompt
-            ):
-                return recovery.guide(p, "telegram")
-            if re.search(r"(?i)\b(?:mfa|2fa|two.factor|двухфактор\w*)\b", prompt):
-                return panel(
-                    t(
-                        "<b>Двухфакторная защита</b> требует второго подтверждения при входе. В настройках безопасности включите приложение-аутентификатор, если оно доступно. Сохраните запасные коды отдельно. Проверьте вход в другом браузере, сохранив текущий сеанс.",
-                        "<b>Two-factor authentication</b> adds a second check at sign-in. In account security settings, enable an authenticator app if available. Save recovery codes separately. Test a new sign-in in another browser while keeping your current session open.",
+            if answer := instant.lookup(p, prompt):
+                self.history[uid] = advisor.remember(history, prompt, answer)
+                return answer, None
+            if not history and (topic := instant.nearest(prompt)):
+                title = t("Справка RedBoot", "RedBoot local guide")
+                if topic in instant.TOPICS:
+                    _, ru, en = instant.TOPICS[topic]
+                    content = t(ru, en)
+                    self.history[uid] = advisor.remember([], prompt, content)
+                else:
+                    content, _ = self.recover(uid, p, topic, prompt)
+                return panel(f"<i>{title}</i>\n\n{content}")
+            if isinstance(error, Congested):
+                if queued:
+                    raise
+                if len(self.backlog) < MAX_QUEUED:
+                    self.backlog[uid] = WaitingQuestion(prompt, time.monotonic() + MAX_WAIT)
+                    return panel(
+                        t(
+                            "Модели заняты. Постараюсь ответить здесь в течение 25 минут. Новое сообщение или /clear отменит ожидание. Если нужна срочная помощь, откройте /incident.",
+                            "The models are busy. I’ll try to answer here within 25 minutes. A new message or /clear cancels the wait. For urgent help, use /incident.",
+                        )
                     )
-                )
             title = (
                 t("Лимит ИИ исчерпан.", "AI quota reached.")
                 if isinstance(error, Limited)
@@ -330,6 +364,7 @@ class Router:
     async def route(self, uid, p, msg, callback):
         t = p.t
         text = (msg.text or msg.caption or "").strip()
+        self.backlog.pop(uid, None)
         action = callback or ""
         arg = ""
         question = ""
@@ -474,8 +509,8 @@ class Router:
             self.waiting[uid] = "ask"
             return panel(
                 t(
-                    "<b>Что хотите защитить?</b>\n\nНапишите вопрос без личных данных. Например, «Как проверить, кто вошёл в мой Telegram?»\n\nОтветит Gemini.",
-                    "<b>What would you like to protect?</b>\n\nAsk without personal details. Try “How do I check active Telegram sessions?”\n\nPowered by Gemini.",
+                    "<b>Что хотите защитить?</b>\n\nНапишите вопрос без личных данных. Например, «Как проверить, кто вошёл в мой Telegram?»\n\nОтветит ИИ Google.",
+                    "<b>What would you like to protect?</b>\n\nAsk without personal details. Try “How do I check active Telegram sessions?”\n\nPowered by Google AI.",
                 ),
                 nav(t),
             )
@@ -635,7 +670,8 @@ class Router:
                 + f"\nCISA · {len(self.store.watch_users())}\n\n"
                 + t("С запуска", "Since startup")
                 + "\n"
-                + self.api.diagnostics(),
+                + self.api.diagnostics()
+                + f"\nAI queue · {len(self.backlog)}/{MAX_QUEUED}",
                 nav(t),
             )
         if action in ("news", "testdigest"):

@@ -8,7 +8,6 @@ import re
 
 from .inspect import CVE, SECRET, SENSITIVE, normalized
 
-MODEL = "gemini-3.5-flash-lite"
 GUIDE = """You are RedBoot, a senior defensive security engineer helping one person in Telegram.
 Answer the actual question first. Match the latest question's language unless asked otherwise.
 Resolve short follow-ups from the conversation. Keep the user's device, access level, constraints,

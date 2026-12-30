@@ -8,6 +8,8 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+from .models import FLASH
+
 
 @dataclass(frozen=True)
 class Profile:
@@ -22,10 +24,6 @@ class Profile:
         return ru if self.lang == "ru" else en
 
 
-PER_MINUTE = 12
-PER_DAY = 450
-
-
 class Store:
     def __init__(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -35,6 +33,12 @@ class Store:
         self.db.executescript("""
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS ai_calls(at REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS model_calls(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, model TEXT NOT NULL,
+                at REAL NOT NULL, tokens INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS recent_model ON model_calls(model,at);
+            CREATE INDEX IF NOT EXISTS expired_calls ON model_calls(at);
             CREATE TABLE IF NOT EXISTS subscribers(user_id INTEGER PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS profiles(
                 user_id INTEGER PRIMARY KEY, lang TEXT NOT NULL,
@@ -57,6 +61,15 @@ class Store:
                 user_id INTEGER, cve TEXT, PRIMARY KEY(user_id,cve)
             );
         """)
+
+        # Retain the legacy single-model budget on upgrades. A rollback can
+        # still write to ai_calls, which is imported again on the next start.
+        with self.db:
+            self.db.execute(
+                "INSERT INTO model_calls(model,at,tokens) SELECT ?,at,4096 FROM ai_calls WHERE at>?",
+                (FLASH.name, time.time() - 86400),
+            )
+            self.db.execute("DELETE FROM ai_calls")
 
     def _existing(self, uid):
         row = self.db.execute(
@@ -188,23 +201,36 @@ class Store:
                         (json.dumps(sorted(seen | new)), uid, topic, json.dumps(sorted(seen))),
                     )
 
-    def ai_usage(self):
+    def ai_usage(self, model):
         now = time.time()
-        return self.db.execute(
-            "SELECT count(CASE WHEN at>? THEN 1 END), count(*) FROM ai_calls WHERE at>?",
-            (now - 60, now - 86400),
+        minute, tokens = self.db.execute(
+            "SELECT count(*),coalesce(sum(tokens),0) FROM model_calls WHERE model=? AND at>?",
+            (model.name, now - 60),
         ).fetchone()
+        day = self.db.execute(
+            "SELECT count(*) FROM model_calls WHERE model=? AND at>?",
+            (model.name, now - 86400),
+        ).fetchone()[0]
+        return minute, tokens, day
 
-    def reserve_ai(self):
-        # Atomic across workers and restarts. Count attempts even if the stream fails.
-        now = time.time()
+    def reserve_ai(self, model, estimate):
+        # Count all attempts, including timeouts. Never store chat or user data.
         with self.db:
-            self.db.execute("DELETE FROM ai_calls WHERE at<=?", (now - 86400,))
-            minute, day = self.ai_usage()
-            if minute >= PER_MINUTE or day >= PER_DAY:
-                return False
-            self.db.execute("INSERT INTO ai_calls VALUES(?)", (now,))
-        return True
+            self.db.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            self.db.execute("DELETE FROM model_calls WHERE at<=?", (now - 86400,))
+            minute, tokens, day = self.ai_usage(model)
+            if minute >= model.rpm or day >= model.daily or tokens + estimate > model.tpm:
+                return None
+            return self.db.execute(
+                "INSERT INTO model_calls(model,at,tokens) VALUES(?,?,?)",
+                (model.name, now, estimate),
+            ).lastrowid
+
+    def measure_ai(self, reservation, tokens):
+        if type(tokens) is int and 0 < tokens <= 1_000_000:
+            with self.db:
+                self.db.execute("UPDATE model_calls SET tokens=? WHERE id=?", (tokens, reservation))
 
     def forget(self, uid):
         with self.db:

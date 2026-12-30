@@ -23,7 +23,7 @@ from telegram.ext import (
 
 from . import views, watch
 from .router import Router
-from .services import Limited, Missing, Services, Unavailable
+from .services import Congested, Limited, Missing, Services, Unavailable
 from .storage import Store
 from .traffic import HANDLERS, Outbox, UpdateQueue
 
@@ -152,8 +152,7 @@ class Interface:
             if isinstance(self.router.api, Services):
                 self.router.api.observe(started, outcome)
             if markup is None:
-                for part in views.chunks(text):
-                    await context.bot.send_message(uid, views.rich(part), parse_mode="HTML")
+                await self.deliver_reply(context.bot, uid, text, markup)
                 return
             if query and not query.data.startswith(("vt:", "explain:", "step:")):
                 try:
@@ -162,7 +161,64 @@ class Interface:
                 except BadRequest as exc:
                     if "not modified" in str(exc).lower():
                         return
-            await context.bot.send_message(uid, text, parse_mode="HTML", reply_markup=markup)
+            await self.deliver_reply(context.bot, uid, text, markup)
+
+    @staticmethod
+    async def deliver_reply(bot, uid, text, markup):
+        if markup is None:
+            for part in views.chunks(text):
+                await bot.send_message(uid, views.rich(part), parse_mode="HTML")
+        else:
+            await bot.send_message(uid, text, parse_mode="HTML", reply_markup=markup)
+
+    async def drain(self, context):
+        # FIFO admission, bounded parallelism, separate from the PTB update
+        # workers. Local checks and /clear remain responsive during a burst.
+        pending = self.router.backlog
+        if not pending:
+            return
+        capacity = 8 - sum(job.active for job in pending.values())
+        now = time.monotonic()
+        ready = self.router.api.retry_ready()
+        for uid, job in pending.items():
+            if capacity <= 0:
+                break
+            if job.active or (not ready and now < job.expires):
+                continue
+            job.active = True
+            capacity -= 1
+            context.application.create_task(self.resume(context.bot, uid, job))
+
+    async def resume(self, bot, uid, job):
+        router = self.router
+        async with self.locks.setdefault(uid, asyncio.Lock()):
+            if router.backlog.get(uid) is not job:
+                return
+            retry = False
+            try:
+                p = router.store.profile(uid)
+                if time.monotonic() >= job.expires:
+                    result = views.panel(
+                        p.t(
+                            "Время ожидания истекло. Повторите вопрос или используйте /check и /incident.",
+                            "The queue timed out. Please resend your question or use /check and /incident.",
+                        )
+                    )
+                    router.api.counters["expired"] += 1
+                else:
+                    result = await router.ask(uid, p, job.prompt, queued=True)
+                await self.deliver_reply(bot, uid, *result)
+                router.api.counters["deferred_sent"] += 1
+            except Congested:
+                retry = True
+                job.active = False
+                router.backlog.move_to_end(uid)
+            except TelegramError:
+                # Telegram may have accepted an ambiguous delivery. Never replay it.
+                router.api.counters["deferred_failed"] += 1
+            finally:
+                if not retry:
+                    router.backlog.pop(uid, None)
 
 
 async def health(reader, writer):
@@ -250,6 +306,9 @@ def build(token, router):
         MessageHandler(filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE, interface.handle)
     )
     app.add_error_handler(log_error)
+    app.job_queue.run_repeating(
+        interface.drain, interval=1, first=2, job_kwargs={"max_instances": 1}
+    )
     app.job_queue.run_repeating(scheduled, interval=300, first=15, job_kwargs={"max_instances": 1})
     app.job_queue.run_repeating(alerts, interval=3600, first=90, job_kwargs={"max_instances": 1})
     return app

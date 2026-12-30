@@ -10,9 +10,10 @@ import httpx
 
 from redboot import advisor, recovery
 from redboot.app import COMMANDS
+from redboot.models import GEMMA_FAST, POOL, Model
 from redboot.router import Router
 from redboot.services import Limited, Record, Services, Unavailable
-from redboot.storage import PER_DAY, PER_MINUTE, Profile, Store
+from redboot.storage import Profile, Store
 from tests.test_redboot import message
 
 
@@ -219,19 +220,20 @@ class ModelGuards(unittest.IsolatedAsyncioTestCase):
         ):
             path = Path(folder) / "state.db"
             store = Store(path)
-            for _ in range(PER_MINUTE):
-                self.assertTrue(store.reserve_ai())
+            model = Model("mock", 3, 1500, 8)
+            for _ in range(model.rpm):
+                self.assertTrue(store.reserve_ai(model, 500))
             store.db.close()
             store = Store(path)
             try:
-                self.assertFalse(store.reserve_ai())
-                for _ in range(PER_MINUTE, PER_DAY):
+                self.assertFalse(store.reserve_ai(model, 500))
+                for _ in range(model.rpm, model.daily):
                     now.return_value += 61
-                    self.assertTrue(store.reserve_ai())
-                self.assertFalse(store.reserve_ai())
+                    self.assertTrue(store.reserve_ai(model, 500))
+                self.assertFalse(store.reserve_ai(model, 500))
                 now.return_value += 86401
-                self.assertTrue(store.reserve_ai())
-                self.assertEqual(store.ai_usage(), (1, 1))
+                self.assertTrue(store.reserve_ai(model, 500))
+                self.assertEqual(store.ai_usage(model), (1, 500, 1))
             finally:
                 store.db.close()
 
@@ -249,9 +251,9 @@ class ModelGuards(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(Unavailable):
                         await api.answer(Profile("en"), [], "test")
         self.assertEqual(len(calls), 1)
-        self.assertIn(advisor.MODEL, calls[0].url.path)
+        self.assertIn(GEMMA_FAST.name, calls[0].url.path)
         self.assertNotIn("tools", json.loads(calls[0].content))
-        self.assertEqual(self.store.ai_usage(), (1, 1))
+        self.assertEqual(self.store.ai_usage(GEMMA_FAST)[2], 1)
 
     async def test_stop_before_network(self):
         with patch.dict(os.environ, self.env):
@@ -259,8 +261,8 @@ class ModelGuards(unittest.IsolatedAsyncioTestCase):
                 transport=httpx.MockTransport(lambda req: self.fail())
             ) as client:
                 api = Services(client, store=self.store)
-                for _ in range(PER_MINUTE):
-                    self.store.reserve_ai()
+                for model in POOL:
+                    self.store.reserve_ai(model, model.tpm)
                 with self.assertRaises(Limited):
                     await api.answer(Profile("en"), [], "test")
 

@@ -11,6 +11,7 @@ import httpx
 from telegram.error import RetryAfter, TimedOut
 
 from ops.loadtest import Simulator
+from redboot.models import POOL
 from redboot.router import Router
 from redboot.services import Limited, Services
 from redboot.storage import Profile, Store
@@ -148,7 +149,7 @@ class ResourceTests(unittest.IsolatedAsyncioTestCase):
             for _ in range(10):
                 with self.assertRaises(Limited):
                     await api.answer(Profile("en"), [], "Synthetic")
-            self.assertEqual(len(calls), 1)
+            self.assertEqual(len(calls), len(POOL))
             self.assertEqual(api.counters["ai_fallback"], 10)
 
     def test_context_cache_counts_unicode_bytes(self):

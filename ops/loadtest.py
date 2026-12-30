@@ -202,18 +202,18 @@ class Simulator:
                         text = PERSONAL[i % len(PERSONAL)]
                         self.expected_radar += int(text.startswith("/radar"))
                     if self.args.scenario == "ai" and i % 2 == 0:
-                        text = "What is MFA?"
+                        text = "How do I enable MFA for my work account?"
                     if self.args.scenario == "regular":
                         if i % 5 == 0:
-                            text = "What is MFA?"
+                            text = "How do I enable MFA for my work account?"
                         elif i % 5 == 1:
                             self.expected_cves += 1
                             text = f"CVE-2025-{1000 + i % 100}"
-                    if text == "What is MFA?":
+                    if text == "How do I enable MFA for my work account?":
                         self.ai_users.add(uid)
                     msg = update(uid, text, app.bot)
                     if self.args.scenario == "core":
-                        await router.route(uid, router.store.profile(uid), msg.message, None, None)
+                        await router.route(uid, router.store.profile(uid), msg.message, None)
                         self.sent[uid] = clock() - at
                     else:
                         await queue.put(msg)

@@ -67,7 +67,20 @@ Verify the exact key's **Free tier** project in [Google AI Studio](https://aistu
 .venv/bin/python -c 'from dotenv import dotenv_values, set_key; import hashlib; key=dotenv_values(".env")["GEMINI_API_KEY"]; assert key; set_key(".env","GEMINI_FREE_KEY_SHA256",hashlib.sha256(key.encode()).hexdigest(),quote_mode="never")'
 ```
 
-Only `gemini-3.5-flash-lite` is used, with no paid fallback, search tools or automatic generation retries. The bot reserves at most 12 attempts per rolling minute and 450 per rolling 24 hours across users. Only timestamps are stored for quota enforcement. Provider limits can be lower. A billing or authorization error disables generation for the rest of the process. Inspections, incident guides and public CVE cards still work. The pin detects key replacement, **not changes to cloud billing**. Disable chat by unsetting the key before changing billing. See [Google billing](https://ai.google.dev/gemini-api/docs/billing).
+RedBoot allows four fixed text models on the verified Google project. It uses the same key for all four. No model aliases, paid tools, web search, key rotation or other providers are used. The actual [project limits](https://aistudio.google.com/rate-limit) and [pricing](https://ai.google.dev/gemini-api/docs/pricing) can change. Check them before deploying to another project.
+
+| Model | Requests / 60 s | Input tokens / 60 s | Attempts / rolling 24 h |
+| --- | ---: | ---: | ---: |
+| Gemma 4 26B A4B | 27 | 14,500 | 13,000 |
+| Gemma 4 31B | 27 | 14,500 | 13,000 |
+| Gemini 3.5 Flash-Lite | 12 | 220,000 | 450 |
+| Gemini 3.1 Flash-Lite | 12 | 220,000 | 450 |
+
+These are local admission limits. They do not guarantee capacity. The server reserves input tokens by UTF-8 size, then reconciles with reported prompt usage. Failed attempts count. Model names, times and input counts persist in SQLite without chat IDs or prompts. /stats shows the owner usage per model, successful generations since restart and queue depth. Shared upstream quotas, long conversations, throttling and service outages can reduce throughput.
+
+On overload or network failure the affected model cools down and the next eligible free model can take over. Safety blocks end the request. An authorization or billing error disables cloud chat for the rest of the process. Key pinning detects key replacement, not a billing change to the same project. Keep [billing](https://ai.google.dev/gemini-api/docs/billing) disconnected.
+
+Simple standalone definitions are handled on the server. During overload a bilingual nearest-neighbor search can return a matching reviewed guide. Private answers are never reused between chats. Other questions can wait in memory for up to 25 minutes, limited to one per chat and 1,200 total. A new message, a button tap, /clear or restart cancels the queued request. Inspections, incident guides and public CVE reports remain available separately. A long outage can exhaust the queue or daily quota.
 
 For screenshot text recognition, install Tesseract with English and Russian language data. QR decoding works without it. The bot accepts JPEG and PNG up to 4 MiB, 6 megapixels and 6000 pixels per side. QR detection takes precedence over OCR. Only HTTP(S) links from the first eight codes are considered. Check the spelling of extracted addresses before requesting a report.
 
@@ -81,13 +94,16 @@ The Oracle Cloud worker checks GitHub main every minute. Each new revision must 
 
 ## Privacy and limits
 
-- Gemini receives ordinary questions plus a bounded context of up to eight exchanges (initial problem and recent turns), with a 12,000-character conversation budget. Raw scans, forwarded text and /check input stay local. Follow-up questions can include fixed signal labels, incident categories, reputation counts or public CVE reports. The [unpaid service terms](https://ai.google.dev/gemini-api/terms) allow Google to use content for product improvement. Do not send secrets or private records. Filtering is best effort.
+- Gemma or Gemini via Google receives cloud chat questions plus a bounded context of up to eight exchanges (initial problem and recent turns), with a 12,000-character conversation budget. Raw scans, forwarded text and /check input stay local. Follow-up questions can include fixed signal labels, incident categories, reputation counts or public CVE reports. The [unpaid service terms](https://ai.google.dev/gemini-api/terms) allow Google to use content for product improvement. Do not send secrets or private records. Filtering is best effort.
 - Catalog search terms stay in memory for up to ten minutes of inactivity. Only the public catalog is downloaded. Selected vendor and product names are saved when you choose to follow them.
 - SQLite stores user IDs, preferences, saved CVEs, alert topics, seen CVE IDs and delivery state. Existing quiz and plan data remains deletable through /privacy. Images are processed in memory. /clear and /start reset temporary chat, search and pending check state. Telegram history and external provider records are separate.
 - Chat context expires after 30 minutes of inactivity and may be evicted earlier under memory pressure. Confirmation buttons expire in 10 minutes. Public reports are cached for 15 minutes. Chat, scans and lookups share a budget of eight units per minute per user. Each CVE in a comparison uses one unit. Owner-only /stats shows aggregate handler time, cache use and AI fallback counts since startup. The p95 calculation uses the last 500 handler durations.
 - Keep .env, logs, backups and databases outside version control. Never rely on removing a file from the current tree to erase earlier revisions.
 
 ## Test without credentials
+
+Run <code>.venv/bin/python -m ops.capacity</code> to simulate a virtual day of 5,000 users with three turns each, a burst of 1,000 questions and the same burst with both Gemma models unavailable. The simulation uses mock Google and Telegram responses with no external calls. It measures quota scheduling and message isolation, not provider speed or availability. The separate load test below measures transport performance with simulated model latency and without provider quotas.
+
 
 ```sh
 .venv/bin/python -m unittest discover -v
